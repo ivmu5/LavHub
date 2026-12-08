@@ -61,8 +61,8 @@ dotnet publish src/LavHub -c Release -p:Platform=x64 -r win-x64 --self-contained
 | Зависимость | Версия |
 | --- | --- |
 | Microsoft.Maui.Controls | 10.0.120 |
-| Laveyana.Maui.UI | 1.26.12.8 |
-| Laveyana.Maui.UI.Windows | 1.26.12.8 |
+| Laveyana.Maui.UI | 1.26.12.10 |
+| Laveyana.Maui.UI.Windows | 1.26.12.10 |
 
 Оба пакета Laveyana используют общую переменную `LaveyanaUiVersion` в `src/LavHub/LavHub.csproj`. Если указанная версия ещё не опубликована на NuGet.org, получите соответствующие пакеты из workflow Verify библиотеки и восстановите зависимости через локальный источник:
 
