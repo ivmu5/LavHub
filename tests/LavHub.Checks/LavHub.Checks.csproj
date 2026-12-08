@@ -5,5 +5,5 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
   </PropertyGroup>
-  <ItemGroup><Compile Include="../../src/LavHub/Installer.cs" Link="Installer.cs" /><Compile Include="../../src/LavHub/ReleaseDecision.cs" Link="ReleaseDecision.cs" /></ItemGroup>
+  <ItemGroup><Compile Include="../../src/LavHub/Installer.cs" Link="Installer.cs" /><Compile Include="../../src/LavHub/ReleaseDecision.cs" Link="ReleaseDecision.cs" /><Compile Include="../../src/LavHub/AppReadme.cs" Link="AppReadme.cs" /></ItemGroup>
 </Project>

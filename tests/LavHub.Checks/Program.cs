@@ -18,6 +18,10 @@ Check(ReleaseDecision.Get("1.26.12.010", "v1.26.12.10") == ReleaseAction.Current
 Check(ReleaseDecision.Get("v1.26.12.10", "v1.26.12.9") == ReleaseAction.NewerInstalled, "no automatic downgrade");
 Check(ReleaseDecision.Get("custom", "v1.26.12.10") == ReleaseAction.Unknown, "unknown tag is not upgraded");
 Check(ReleaseDecision.Get("custom", "custom") == ReleaseAction.Current, "identical opaque tag is current");
+var markdown = AppReadme.Blocks("# Title\n\nDescription\n\n" + "```text\n# Not a heading\n```\n\n## Section\n<script>literal</script>").ToArray();
+Check(markdown.Count(block => block.Heading) == 2, "README headings are distinguished from fenced code");
+Check(markdown.Any(block => !block.Heading && block.Text.Contains("# Not a heading")), "README preserves fenced code");
+Check(markdown.Any(block => block.Text.Contains("<script>literal</script>")), "README retains HTML as literal text");
 var app = Installer.Catalog[0];
 var now = DateTimeOffset.UtcNow;
 var payload = Zip(("nested/" + app.Executable, "test executable"), ("nested/data.dll", "test dll"));

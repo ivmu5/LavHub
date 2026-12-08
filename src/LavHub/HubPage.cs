@@ -24,7 +24,9 @@ internal sealed class HubPage : ContentPage
     private readonly Label headingTitle = Ui.Text("Приложения", UiTextRole.PageTitle);
     private AppRow? selected;
     private CancellationTokenSource? readmeLoad;
-    private Task? readmeTask;
+    private readonly List<Task> readmeTasks = [];
+    private Button? pageInstall, pageLaunch, pageFavorite;
+    private Label? pageLocal, pageRemote;
     private bool showingReadme;
     private Func<bool>? hasDetailsRail;
     internal View Navigation { get; }
@@ -142,6 +144,8 @@ internal sealed class HubPage : ContentPage
     {
         CancelReadme();
         showingReadme = false;
+        pageInstall = pageLaunch = pageFavorite = null;
+        pageLocal = pageRemote = null;
         outlet.Content = catalog;
         SetFilter(favoriteOnly);
         if (favoriteOnly && selected is { Favorite: false }) ClearDetails();
@@ -183,6 +187,7 @@ internal sealed class HubPage : ContentPage
         github.Clicked += (_, _) => OpenUrl($"https://github.com/{row.Spec.Repository}");
         details.Content = new ScrollView { Content = Ui.Card(Ui.Stack(8, icon, title,
             Ui.Text(row.Spec.Description), installed, remote, open, install, launch, star, github), padding: 8) };
+        UpdateReadmeActions();
     }
 
     private void CancelReadme()
@@ -208,15 +213,38 @@ internal sealed class HubPage : ContentPage
         text.LineBreakMode = LineBreakMode.WordWrap;
         var document = new VerticalStackLayout { Spacing = 10, Children = { text } };
         var toolbar = new FlexLayout { Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap, Children = { back, reload, github } };
-        var header = Ui.Stack(8, toolbar, Ui.Text(row.Spec.Name, UiTextRole.PageTitle), Ui.Text(row.Spec.Description));
-        var view = new Grid { Padding = new Thickness(16), RowSpacing = 10,
-            RowDefinitions = { new RowDefinition(GridLength.Auto), new RowDefinition(GridLength.Star) } };
-        view.Add(header);
-        view.Add(new ScrollView { Content = document }, 0, 1);
-        outlet.Content = view;
+        pageInstall = Ui.Button("Установить", primary: true);
+        pageLaunch = Ui.Button("Запустить");
+        pageFavorite = Ui.Button("В избранное");
+        pageInstall.Clicked += (_, _) => _ = InstallAsync(row);
+        pageLaunch.Clicked += (_, _) => Launch(row);
+        pageFavorite.Clicked += (_, _) => ToggleFavorite(row);
+        pageLocal = Ui.Text("", UiTextRole.Caption);
+        pageRemote = Ui.Text("", UiTextRole.Caption, UiColorRole.Muted);
+        var actions = new FlexLayout { Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap,
+            Children = { pageInstall, pageLaunch, pageFavorite } };
+        UpdateReadmeActions();
+        var header = Ui.Stack(6, Ui.Text(row.Spec.Name, UiTextRole.PageTitle), Ui.Text(row.Spec.Description),
+            pageLocal, pageRemote, actions, toolbar);
+        var view = Ui.Stack(12, header, document);
+        view.Padding = new Thickness(16);
+        outlet.Content = new ScrollView { Content = view };
         var cts = new CancellationTokenSource();
         readmeLoad = cts;
-        readmeTask = LoadReadmeAsync(row, document, text, cts);
+        readmeTasks.RemoveAll(task => task.IsCompleted);
+        readmeTasks.Add(LoadReadmeAsync(row, document, text, cts));
+    }
+
+    private void UpdateReadmeActions()
+    {
+        if (!showingReadme || selected is not { } row || pageInstall is null || pageLaunch is null ||
+            pageFavorite is null || pageLocal is null || pageRemote is null) return;
+        pageInstall.Text = row.State is null ? "Установить" : "Проверить обновление";
+        pageInstall.IsEnabled = InstallAction(row) is not null;
+        pageLaunch.IsEnabled = active is null && x64 && row.State is not null;
+        pageFavorite.Text = row.Favorite ? "Убрать из избранного" : "В избранное";
+        pageLocal.Text = row.Local.Text;
+        pageRemote.Text = row.Remote.Text;
     }
 
     private async Task LoadReadmeAsync(AppRow row, VerticalStackLayout document, Label text, CancellationTokenSource cts)
@@ -322,8 +350,14 @@ internal sealed class HubPage : ContentPage
         destroyed = true;
         CancelReadme();
         CloseReady = null;
-        if (active is null) release();
-        else { ReleaseAfterWork = release; active.Cancel(); }
+        async void ReleaseWhenReadmesFinish()
+        {
+            try { await Task.WhenAll(readmeTasks.ToArray()); }
+            catch (Exception ex) { Debug.WriteLine(ex); }
+            finally { readmeTasks.Clear(); release(); }
+        }
+        if (active is null) ReleaseWhenReadmesFinish();
+        else { ReleaseAfterWork = ReleaseWhenReadmesFinish; active.Cancel(); }
     }
 
     private void OpenUrl(string url)
