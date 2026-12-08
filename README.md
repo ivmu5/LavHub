@@ -63,8 +63,8 @@ Keep the entire published directory together when moving or distributing the app
 | Dependency | Version |
 | --- | --- |
 | Microsoft.Maui.Controls | 10.0.120 |
-| Laveyana.Maui.UI | 1.26.12.10 |
-| Laveyana.Maui.UI.Windows | 1.26.12.10 |
+| Laveyana.Maui.UI | 1.26.12.11 |
+| Laveyana.Maui.UI.Windows | 1.26.12.11 |
 
 Both Laveyana packages use the same `LaveyanaUiVersion` property in `src/LavHub/LavHub.csproj`. If the pinned version is not yet available on NuGet.org, obtain the matching packages from the library's Verify workflow and restore from a local feed:
 

@@ -5,6 +5,7 @@ using LavHub;
 
 static void Check(bool condition, string name) { if (!condition) throw new Exception("FAIL: " + name); Console.WriteLine("PASS: " + name); }
 static async Task Reject(Func<Task> action, string name) { try { await action(); } catch (InvalidDataException) { Console.WriteLine("PASS: " + name); return; } throw new Exception("FAIL: " + name); }
+static async Task RejectVersion(Func<Task> action, string name) { try { await action(); } catch (InvalidOperationException) { Console.WriteLine("PASS: " + name); return; } throw new Exception("FAIL: " + name); }
 static byte[] Zip(params (string Name, string Data)[] entries)
 {
     using var memory = new MemoryStream();
@@ -47,6 +48,30 @@ try
     Check(installer.ReadInstallation(app) == state, "state persisted");
     await Reject(() => installer.InstallAsync(app, new(preview, asset), new string('0', 64), new Progress<ProgressInfo>(), default), "bad hash rejected");
     Check(installer.ReadInstallation(app) == state, "failed update preserves current version");
+    var unchanged = await installer.InstallAsync(app, new(stable, asset), digest, new Progress<ProgressInfo>(), default);
+    Check(unchanged == state, "current release leaves the active installation intact");
+    var updated = await installer.InstallAsync(app, new(preview, asset), digest, new Progress<ProgressInfo>(), default);
+    Check(updated.Tag == preview.Tag && File.Exists(installer.ResolveExecutable(app, state)), "update preserves the previous files");
+    await RejectVersion(() => installer.InstallAsync(app, new(stable, asset), digest, new Progress<ProgressInfo>(), default, updated.Tag), "service blocks older versions even with confirmation");
+    var custom = new Package(preview with { Tag = "rolling" }, asset);
+    await RejectVersion(() => installer.InstallAsync(app, custom, digest, new Progress<ProgressInfo>(), default, state.Tag), "service rejects stale confirmation");
+    Check(installer.ReadInstallation(app) == updated, "declined replacements preserve the active installation");
+    var confirmed = await installer.InstallAsync(app, custom, digest, new Progress<ProgressInfo>(), default, updated.Tag);
+    Check(confirmed.Tag == "rolling", "explicit confirmation allows an unordered replacement");
+    using var delayed = new DelayedHttp(payload);
+    using var delayedClient = new HttpClient(delayed);
+    var other = new Installer(delayedClient, Path.Combine(root, "parallel"));
+    var first = other.InstallAsync(app, new(stable, asset), digest, new Progress<ProgressInfo>(), default);
+    try
+    {
+        await delayed.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await RejectVersion(() => other.InstallAsync(app, new(stable, asset), digest, new Progress<ProgressInfo>(), default), "service rejects overlapping installations");
+    }
+    finally
+    {
+        delayed.Release.TrySetResult();
+        await first;
+    }
     foreach (var name in new[] { "../escape.txt", "C:/escape.txt", "nested/CON.txt", "nested/data.dll:stream", "nested/../escape.txt" })
     {
         var zip = Path.Combine(root, "malicious.zip"); File.WriteAllBytes(zip, Zip((name, "bad")));
@@ -63,4 +88,16 @@ Console.WriteLine("All checks passed.");
 sealed class FakeHttp(byte[] data) : HttpMessageHandler
 {
     protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(data) });
+}
+sealed class DelayedHttp(byte[] data) : HttpMessageHandler
+{
+    internal TaskCompletionSource Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    internal TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
+    {
+        Started.TrySetResult();
+        await Release.Task.WaitAsync(token);
+        return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(data) };
+    }
 }
