@@ -219,7 +219,7 @@ internal sealed class HubPage : ContentPage
         }
     }
 
-    private async Task RunAsync(string title, Func<CancellationToken, UiNotification?, Task<string>> action, bool operation = false)
+    private async Task RunAsync(string title, Func<CancellationToken, Func<UiNotification?>, Task<string>> action)
     {
         if (destroyed || active is not null || !x64) return;
         using var cts = new CancellationTokenSource();
@@ -228,19 +228,18 @@ internal sealed class HubPage : ContentPage
         UiNotification? card = null;
         var outcome = UiNotificationOutcome.Succeeded;
         string message = "Выполнено.";
-        try
+        UiNotification? StartOperation()
         {
-            if (operation)
+            if (card is not null || destroyed) return card;
+            try
             {
-                try
-                {
-                    if (notifications?.TryShowNotification(title, "Подготовка…", out card, running: true) == true)
-                        card?.Update("Подготовка…", actions: [new("Отменить", () => { if (ReferenceEquals(active, cts)) cts.Cancel(); })]);
-                }
-                catch (Exception ex) { Debug.WriteLine(ex); }
+                if (notifications?.TryShowNotification(title, "Подготовка…", out card, running: true) == true)
+                    card?.Update("Подготовка…", actions: [new("Отменить", () => { if (ReferenceEquals(active, cts)) cts.Cancel(); })]);
             }
-            message = await action(cts.Token, card);
+            catch (Exception ex) { Debug.WriteLine(ex); }
+            return card;
         }
+        try { message = await action(cts.Token, StartOperation); }
         catch (OperationCanceledException)
         {
             outcome = cts.IsCancellationRequested ? UiNotificationOutcome.Cancelled : UiNotificationOutcome.Failed;
@@ -317,7 +316,7 @@ internal sealed class HubPage : ContentPage
         return errors == 0 ? "Проверка завершена." : $"Проверка завершена с ошибками: {errors}.";
     });
 
-    private Task InstallAsync(AppRow row) => RunAsync(row.Spec.Name, async (token, card) =>
+    private Task InstallAsync(AppRow row) => RunAsync(row.Spec.Name, async (token, startOperation) =>
     {
         ReadState(row);
         if (row.StateError) throw new InvalidDataException("Сначала необходимо восстановить локальное состояние установки.");
@@ -334,12 +333,13 @@ internal sealed class HubPage : ContentPage
         try { if (processes.Length != 0) throw new InvalidOperationException($"Закройте {row.Spec.Name} перед установкой."); }
         finally { foreach (var process in processes) process.Dispose(); }
         token.ThrowIfCancellationRequested();
-        card?.Update("Получение контрольной суммы…");
+        var card = startOperation();
+        UpdateCard(card, "Получение контрольной суммы…");
         status.Text = $"{row.Spec.Name}: получение контрольной суммы…";
         var digest = await installer.GetExpectedDigestAsync(row.Spec, package, token);
         if (digest is null)
         {
-            card?.Update("Ожидание подтверждения", null, null, waiting: true);
+            UpdateCard(card, "Ожидание подтверждения", waiting: true);
             if (!await ConfirmAsync("Нет контрольной суммы", "Релиз не содержит SHA-256. Продолжить загрузку из официального репозитория?", token))
                 { active?.Cancel(); token.ThrowIfCancellationRequested(); }
         }
@@ -348,13 +348,22 @@ internal sealed class HubPage : ContentPage
         {
             if (destroyed || active is null || active.Token != token) return;
             status.Text = $"{row.Spec.Name}: {p.Message}";
-            try { card?.Update(p.Message, p.Percent / 100); }
-            catch (Exception ex) { Debug.WriteLine(ex); }
+            UpdateCard(card, p.Message, p.Percent / 100);
         });
         await installer.InstallAsync(row.Spec, package, digest, progress, token);
-        if (!destroyed) ReadState(row);
+        if (!destroyed)
+        {
+            ReadState(row);
+            if (row.StateError) return "Установка завершена, но не удалось прочитать локальное состояние.";
+        }
         return $"{row.Spec.Name} {package.Release.Tag} установлен. Можно запускать.";
-    }, operation: true);
+    });
+
+    private static void UpdateCard(UiNotification? card, string message, double? progress = null, bool waiting = false)
+    {
+        try { card?.Update(message, progress, null, waiting); }
+        catch (Exception ex) { Debug.WriteLine(ex); }
+    }
 
     private async Task<bool> ConfirmAsync(string title, string message, CancellationToken token)
     {
