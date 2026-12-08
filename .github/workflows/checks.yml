@@ -8,8 +8,6 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '10.0.x'
-      - run: dotnet run --project tests/LavHub.Checks -c Release
-      - run: dotnet workload install maui-windows
       - if: github.head_ref == 'chore/laveyana-ui-candidate' || github.ref_name == 'chore/laveyana-ui-candidate'
         uses: actions/checkout@v4
         with:
@@ -17,6 +15,11 @@ jobs:
           ref: 2a1750f96fd07f453c04f057e27d4ea36b1ca8d3
           path: .ui-candidate
           persist-credentials: false
+      - if: github.head_ref == 'chore/laveyana-ui-candidate' || github.ref_name == 'chore/laveyana-ui-candidate'
+        name: Select candidate SDK
+        run: Copy-Item .ui-candidate/global.json global.json
+      - run: dotnet run --project tests/LavHub.Checks -c Release
+      - run: dotnet workload install maui-windows
       - if: github.head_ref == 'chore/laveyana-ui-candidate' || github.ref_name == 'chore/laveyana-ui-candidate'
         name: Pack exact shared UI candidate
         working-directory: .ui-candidate
