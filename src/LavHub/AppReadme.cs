@@ -43,7 +43,7 @@ internal sealed class AppReadme(HttpClient http)
 
     internal static IEnumerable<(bool Heading, string Text)> Blocks(string source)
     {
-        // Keep the text lossless for unsupported Markdown constructs, including
+        // Preserve unsupported Markdown constructs as literal text, including
         // tables, code, links and HTML. Only ATX headings receive special styling.
         using var reader = new StringReader(source);
         var paragraph = new StringBuilder();
