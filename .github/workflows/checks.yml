@@ -1,0 +1,18 @@
+name: Windows checks
+on: [push, pull_request, workflow_dispatch]
+jobs:
+  checks:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - run: dotnet run --project tests/LavHub.Checks -c Release
+      - run: dotnet workload install maui-windows
+      - run: dotnet build LavHub.slnx -c Debug -p:Platform=x64
+      - run: dotnet publish src/LavHub -c Release -p:Platform=x64 -r win-x64 --self-contained true -p:WindowsAppSDKSelfContained=true -o artifacts/LavHub
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LavHub-win-x64
+          path: artifacts/LavHub
