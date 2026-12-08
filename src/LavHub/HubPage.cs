@@ -25,7 +25,8 @@ internal sealed class HubPage : ContentPage
     private AppRow? selected;
     private CancellationTokenSource? readmeLoad;
     private readonly List<Task> readmeTasks = [];
-    private Button? pageInstall, pageLaunch, pageFavorite;
+    private Button? pageInstall, pageLaunch;
+    private Microsoft.Maui.Controls.Switch? pageFavorite;
     private Label? pageLocal, pageRemote;
     private bool showingReadme;
     private Func<bool>? hasDetailsRail;
@@ -37,9 +38,14 @@ internal sealed class HubPage : ContentPage
     private readonly Button refresh = Ui.Button("Проверить");
     private readonly Button cancel = Ui.Button("Отменить");
     private readonly Button all = Ui.Button("Все приложения", primary: true);
-    private readonly Button favorites = Ui.Button("Избранное");
+    private readonly Button music = Ui.Button("Музыка");
+    private readonly Button control = Ui.Button("Управление");
+    private readonly Button server = Ui.Button("Сервер");
+    private readonly Microsoft.Maui.Controls.Switch favoritesOnly = Ui.Switch();
+    private CatalogCategory category = CatalogCategory.All;
+    private bool showingServer;
     private readonly Label status = Ui.Text("", UiTextRole.Secondary, UiColorRole.Muted);
-    private readonly Label empty = Ui.Text("В избранном пока нет приложений.", UiTextRole.Secondary, UiColorRole.Muted);
+    private readonly Label empty = Ui.Text("Нет подходящих приложений.", UiTextRole.Secondary, UiColorRole.Muted);
     private UiOverlayHost? overlays;
     private UiNotificationHost? notifications;
     private CancellationTokenSource? active;
@@ -82,19 +88,33 @@ internal sealed class HubPage : ContentPage
             try { Directory.CreateDirectory(installer.Root); OpenUrl(installer.Root); }
             catch (Exception ex) { Notify("Ошибка", ex.Message); }
         };
-        all.Clicked += (_, _) => NavigateCatalog(false);
-        favorites.Clicked += (_, _) => NavigateCatalog(true);
+        all.Clicked += (_, _) => NavigateCatalog(CatalogCategory.All);
+        music.Clicked += (_, _) => NavigateCatalog(CatalogCategory.Music);
+        control.Clicked += (_, _) => NavigateCatalog(CatalogCategory.Control);
+        server.Clicked += (_, _) => NavigateServer();
+        favoritesOnly.Toggled += (_, e) =>
+        {
+            onlyFavorites = e.Value;
+            if (!showingServer) NavigateCatalog(category);
+        };
         var nav = new FlexLayout
         {
             Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap,
             Direction = Microsoft.Maui.Layouts.FlexDirection.Row,
             AlignItems = Microsoft.Maui.Layouts.FlexAlignItems.Start
         };
-        foreach (var button in new[] { all, favorites })
+        foreach (var button in new[] { all, music, control, server })
         {
             button.Margin = new Thickness(0, 0, 4, 4);
             nav.Children.Add(button);
         }
+        var favoriteFilter = new HorizontalStackLayout
+        {
+            Spacing = 6, Children = { Ui.Text("Избранное"), favoritesOnly },
+            VerticalOptions = LayoutOptions.Center
+        };
+        SemanticProperties.SetDescription(favoritesOnly, "Показывать только избранные приложения");
+        nav.Children.Add(favoriteFilter);
         Navigation = Ui.Card(nav, padding: 8);
         details.Content = Ui.Card(Ui.Stack(8, Ui.Text("Приложение", UiTextRole.SectionTitle),
             Ui.Text("Выберите приложение в списке.", UiTextRole.Caption, UiColorRole.Muted)));
@@ -123,7 +143,8 @@ internal sealed class HubPage : ContentPage
         catalog = root;
         outlet.Content = catalog;
         Body = outlet;
-        SetFilter(false);
+        UpdateNavigation();
+        UpdateList();
         refresh.Clicked += async (_, _) => await RefreshAsync();
         cancel.Clicked += (_, _) => active?.Cancel();
         prerelease.Toggled += async (_, _) => { if (loaded) await RefreshAsync(); };
@@ -140,15 +161,42 @@ internal sealed class HubPage : ContentPage
     internal void AttachServices(UiOverlayHost menus, UiNotificationHost messages, Func<bool> detailsVisible)
         => (overlays, notifications, hasDetailsRail) = (menus, messages, detailsVisible);
 
-    private void NavigateCatalog(bool favoriteOnly)
+    private void LeaveReadme()
     {
         CancelReadme();
         showingReadme = false;
-        pageInstall = pageLaunch = pageFavorite = null;
+        pageInstall = pageLaunch = null;
+        pageFavorite = null;
         pageLocal = pageRemote = null;
+    }
+
+    private void NavigateCatalog(CatalogCategory nextCategory)
+    {
+        if (destroyed) return;
+        LeaveReadme();
+        showingServer = false;
+        category = nextCategory;
         outlet.Content = catalog;
-        SetFilter(favoriteOnly);
-        if (favoriteOnly && selected is { Favorite: false }) ClearDetails();
+        UpdateNavigation();
+        UpdateList();
+        if (selected is null || !CatalogFilter.Matches(selected.Spec, selected.Favorite, category, onlyFavorites))
+            ClearDetails();
+        else RenderDetails();
+    }
+
+    private void NavigateServer()
+    {
+        if (destroyed) return;
+        LeaveReadme();
+        showingServer = true;
+        selected = null;
+        details.Content = null;
+        var placeholder = Ui.Stack(8, Ui.Text("Сервер", UiTextRole.PageTitle),
+            Ui.Text("В разработке", UiTextRole.SectionTitle));
+        placeholder.HorizontalOptions = LayoutOptions.Center;
+        placeholder.VerticalOptions = LayoutOptions.Center;
+        outlet.Content = placeholder;
+        UpdateNavigation();
     }
 
     private void Select(AppRow row)
@@ -181,12 +229,17 @@ internal sealed class HubPage : ContentPage
         var launch = Ui.Button("Запустить");
         launch.IsEnabled = active is null && row.State is not null;
         launch.Clicked += (_, _) => Launch(row);
-        var star = Ui.Button(row.Favorite ? "Убрать из избранного" : "В избранное");
-        star.Clicked += (_, _) => ToggleFavorite(row);
+        var star = Ui.Switch(row.Favorite);
+        SemanticProperties.SetDescription(star, "Избранное: " + row.Spec.Name);
+        star.Toggled += (_, e) =>
+        {
+            SetFavorite(row, e.Value);
+            if (star.IsToggled != row.Favorite) star.IsToggled = row.Favorite;
+        };
         var github = Ui.Button("GitHub");
         github.Clicked += (_, _) => OpenUrl($"https://github.com/{row.Spec.Repository}");
         details.Content = new ScrollView { Content = Ui.Card(Ui.Stack(8, icon, title,
-            Ui.Text(row.Spec.Description), installed, remote, open, install, launch, star, github), padding: 8) };
+            Ui.Text(row.Spec.Description), Ui.Text(CatalogFilter.Name(CatalogFilter.Category(row.Spec)), UiTextRole.Caption, UiColorRole.Muted), installed, remote, open, install, launch, Ui.SettingRow("Избранное", star), github), padding: 8) };
         UpdateReadmeActions();
     }
 
@@ -199,12 +252,14 @@ internal sealed class HubPage : ContentPage
     private void OpenReadme(AppRow row)
     {
         if (destroyed) return;
-        CancelReadme();
+        LeaveReadme();
         selected = row;
+        showingServer = false;
         showingReadme = true;
+        UpdateNavigation();
         RenderDetails();
         var back = Ui.Button("← К приложениям");
-        back.Clicked += (_, _) => NavigateCatalog(onlyFavorites);
+        back.Clicked += (_, _) => NavigateCatalog(category);
         var reload = Ui.Button("Обновить README");
         reload.Clicked += (_, _) => OpenReadme(row);
         var github = Ui.Button("На GitHub");
@@ -215,14 +270,21 @@ internal sealed class HubPage : ContentPage
         var toolbar = new FlexLayout { Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap, Children = { back, reload, github } };
         pageInstall = Ui.Button("Установить", primary: true);
         pageLaunch = Ui.Button("Запустить");
-        pageFavorite = Ui.Button("В избранное");
+        pageFavorite = Ui.Switch(row.Favorite);
         pageInstall.Clicked += (_, _) => _ = InstallAsync(row);
         pageLaunch.Clicked += (_, _) => Launch(row);
-        pageFavorite.Clicked += (_, _) => ToggleFavorite(row);
+        var favoriteSwitch = pageFavorite;
+        SemanticProperties.SetDescription(favoriteSwitch, "Избранное: " + row.Spec.Name);
+        favoriteSwitch.Toggled += (_, e) =>
+        {
+            if (!ReferenceEquals(pageFavorite, favoriteSwitch) || !ReferenceEquals(selected, row)) return;
+            SetFavorite(row, e.Value);
+            if (favoriteSwitch.IsToggled != row.Favorite) favoriteSwitch.IsToggled = row.Favorite;
+        };
         pageLocal = Ui.Text("", UiTextRole.Caption);
         pageRemote = Ui.Text("", UiTextRole.Caption, UiColorRole.Muted);
         var actions = new FlexLayout { Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap,
-            Children = { pageInstall, pageLaunch, pageFavorite } };
+            Children = { pageInstall, pageLaunch, new HorizontalStackLayout { Spacing = 6, Children = { Ui.Text("Избранное"), pageFavorite } } } };
         UpdateReadmeActions();
         var header = Ui.Stack(6, Ui.Text(row.Spec.Name, UiTextRole.PageTitle), Ui.Text(row.Spec.Description),
             pageLocal, pageRemote, actions, toolbar);
@@ -242,7 +304,7 @@ internal sealed class HubPage : ContentPage
         pageInstall.Text = row.State is null ? "Установить" : "Проверить обновление";
         pageInstall.IsEnabled = InstallAction(row) is not null;
         pageLaunch.IsEnabled = active is null && x64 && row.State is not null;
-        pageFavorite.Text = row.Favorite ? "Убрать из избранного" : "В избранное";
+        pageFavorite.IsToggled = row.Favorite;
         pageLocal.Text = row.Local.Text;
         pageRemote.Text = row.Remote.Text;
     }
@@ -276,37 +338,48 @@ internal sealed class HubPage : ContentPage
 
     private static string FavoriteKey(AppRow row) => "favorite:" + row.Spec.Repository;
 
-    private void SetFilter(bool selected)
+    private void UpdateNavigation()
     {
-        onlyFavorites = selected;
-        headingTitle.Text = selected ? "Избранное" : "Приложения";
-        foreach (var (button, isSelected) in new[] { (all, !selected), (favorites, selected) })
+        headingTitle.Text = category switch
+        {
+            CatalogCategory.Music => "Музыка",
+            CatalogCategory.Control => "Управление",
+            _ => "Приложения"
+        };
+        favoritesOnly.IsEnabled = !showingServer;
+        foreach (var (button, isSelected) in new[] {
+            (all, !showingServer && category == CatalogCategory.All),
+            (music, !showingServer && category == CatalogCategory.Music),
+            (control, !showingServer && category == CatalogCategory.Control),
+            (server, showingServer) })
         {
             button.SetDynamicResource(Button.BackgroundColorProperty, UiThemeManager.ColorKey(isSelected ? UiColorRole.Primary : UiColorRole.Button));
             button.SetDynamicResource(Button.TextColorProperty, UiThemeManager.ColorKey(isSelected ? UiColorRole.OnPrimary : UiColorRole.Text));
         }
-        UpdateList();
     }
 
     private void UpdateList()
     {
-        var visible = rows.Where(row => !onlyFavorites || row.Favorite).ToArray();
+        var visible = rows.Where(row => CatalogFilter.Matches(row.Spec, row.Favorite, category, onlyFavorites)).ToArray();
         list.SetItems(visible);
+        empty.Text = onlyFavorites ? "В этой категории нет избранных приложений." : "В этой категории нет приложений.";
         empty.IsVisible = visible.Length == 0;
     }
 
-    private void ToggleFavorite(AppRow row)
+    private void ToggleFavorite(AppRow row) => SetFavorite(row, !row.Favorite);
+
+    private void SetFavorite(AppRow row, bool value)
     {
-        if (destroyed) return;
+        if (destroyed || row.Favorite == value) return;
         try
         {
-            Preferences.Default.Set(FavoriteKey(row), !row.Favorite);
-            row.Favorite = !row.Favorite;
+            Preferences.Default.Set(FavoriteKey(row), value);
+            row.Favorite = value;
             row.UpdateTitle();
             if (onlyFavorites) UpdateList();
             if (ReferenceEquals(selected, row))
             {
-                if (onlyFavorites && !row.Favorite && !showingReadme) ClearDetails();
+                if (!showingReadme && !CatalogFilter.Matches(row.Spec, row.Favorite, category, onlyFavorites)) ClearDetails();
                 else RenderDetails();
             }
             Notify(row.Spec.Name, row.Favorite ? "Добавлено в избранное." : "Удалено из избранного.");

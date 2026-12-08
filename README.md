@@ -28,6 +28,8 @@ No background service, dedicated backend, account or administrator privileges ar
 
 - Five-zone workspace with navigation on the left, application catalog in the center and selected application details on the right. Compact windows keep navigation above the catalog and open the application page directly. The application page loads the repository README (Russian preferred, English fallback) as native text with styled headings; unsupported Markdown remains literal.
 
+- Filter the catalog by category and toggle favorites independently. The Server tab is a placeholder for future optional server integration.
+
 ## Getting started
 
 ### Requirements
@@ -63,8 +65,8 @@ Keep the entire published directory together when moving or distributing the app
 | Dependency | Version |
 | --- | --- |
 | Microsoft.Maui.Controls | 10.0.120 |
-| Laveyana.Maui.UI | 1.26.12.10 |
-| Laveyana.Maui.UI.Windows | 1.26.12.10 |
+| Laveyana.Maui.UI | 1.26.12.11 |
+| Laveyana.Maui.UI.Windows | 1.26.12.11 |
 
 Both Laveyana packages use the same `LaveyanaUiVersion` property in `src/LavHub/LavHub.csproj`. If the pinned version is not yet available on NuGet.org, obtain the matching packages from the library's Verify workflow and restore from a local feed:
 

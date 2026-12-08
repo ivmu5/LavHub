@@ -20,7 +20,7 @@
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <WindowsPackageType>None</WindowsPackageType>
     <ApplicationManifest>Platforms/Windows/app.manifest</ApplicationManifest>
-    <LaveyanaUiVersion>1.26.12.10</LaveyanaUiVersion>
+    <LaveyanaUiVersion>1.26.12.11</LaveyanaUiVersion>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.Maui.Controls" Version="10.0.120" />
