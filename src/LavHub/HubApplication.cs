@@ -49,20 +49,32 @@ public sealed class HubApplication : Application
             http.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");
             var root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                 "Laveyana", "LavHub", "Applications");
-            var page = new HubPage(new Installer(http, root), new AppIcons(http));
+            var page = new HubPage(new Installer(http, root), new AppIcons(http), new AppReadme(http));
             var window = new Window(page)
             {
-                Title = "LavHub", Width = 800, Height = 620, MinimumWidth = 480, MinimumHeight = 440
+                Title = "LavHub", Width = 1200, Height = 720, MinimumWidth = 480, MinimumHeight = 440
             };
             var dispatcher = new MauiUiDispatcher(window.Dispatcher);
             applicationScope = scopes.CreateApplication();
             var definition = new UiWorkspaceBuilder()
                 .View(UiWorkspaceSlots.Content, _ => page.Body, ownsView: false)
-                .Fallback("catalog", profile => profile.Place(new UiWorkspacePlacement(UiWorkspaceSlots.Content)))
+                .View(UiWorkspaceSlots.Navigation, _ => page.Navigation, ownsView: false)
+                .View(UiWorkspaceSlots.Actions, _ => page.Details, ownsView: false)
+                .Profile("compact", new UiWorkspaceMatch { MaximumWidth = 880 }, profile => profile
+                    .Grid([GridLength.Auto, GridLength.Star], [GridLength.Star], spacing: 4)
+                    .Place(new(UiWorkspaceSlots.Navigation))
+                    .Place(new(UiWorkspaceSlots.Content, Row: 1))
+                    .Place(new(UiWorkspaceSlots.Actions, Presentation: UiWorkspacePresentation.Collapsed)))
+                .FiveZoneFallback("five-zone", new UiFiveZoneWorkspaceOptions
+                {
+                    ContentWidth = 560, MinimumRailWidth = 148, MaximumRailWidth = 260,
+                    AuxiliaryWidth = 64, Gap = 8, AllowPortraitRails = true
+                })
                 .Build();
             workspace = new UiWorkspaceFactory(definition).AttachOwned(window, applicationScope.CreateChild(UiScopeKind.Window), dispatcher);
             var input = new UiInputRouter(dispatcher);
-            page.AttachServices(workspace.UseOverlays(input), workspace.UseNotifications());
+            page.AttachServices(workspace.UseOverlays(input), workspace.UseNotifications(),
+                () => workspace.IsSectionVisible(UiWorkspaceSlots.Actions));
             UiWindowsInputAdapter? nativeInput = null;
             UiWindowsChrome? chrome = null;
             AppWindow? appWindow = null;

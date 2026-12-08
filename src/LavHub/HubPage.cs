@@ -17,6 +17,18 @@ internal sealed class HubPage : ContentPage
 {
     private readonly Installer installer;
     private readonly AppIcons icons;
+    private readonly AppReadme readmes;
+    private readonly ContentView outlet = new();
+    private readonly ContentView details = new();
+    private readonly Grid catalog;
+    private readonly Label headingTitle = Ui.Text("Приложения", UiTextRole.PageTitle);
+    private AppRow? selected;
+    private CancellationTokenSource? readmeLoad;
+    private Task? readmeTask;
+    private bool showingReadme;
+    private Func<bool>? hasDetailsRail;
+    internal View Navigation { get; }
+    internal View Details => details;
     private readonly List<AppRow> rows = [];
     private readonly UiVirtualList<AppRow, UiSwipeRow> list;
     private readonly Microsoft.Maui.Controls.Switch prerelease = Ui.Switch();
@@ -35,10 +47,11 @@ internal sealed class HubPage : ContentPage
     internal Action? ReleaseAfterWork { get; set; }
     internal View Body { get; }
 
-    public HubPage(Installer installer, AppIcons icons)
+    public HubPage(Installer installer, AppIcons icons, AppReadme readmes)
     {
         this.installer = installer;
         this.icons = icons;
+        this.readmes = readmes;
         Title = "LavHub";
         SetDynamicResource(BackgroundColorProperty, UiThemeManager.ColorKey(UiColorRole.Background));
         foreach (var spec in Installer.Catalog)
@@ -53,6 +66,9 @@ internal sealed class HubPage : ContentPage
             var context = new TapGestureRecognizer { Buttons = ButtonsMask.Secondary };
             context.Tapped += (_, _) => ShowMenu(row);
             row.View.GestureRecognizers.Add(context);
+            var select = new TapGestureRecognizer { Buttons = ButtonsMask.Primary };
+            select.Tapped += (_, _) => Select(row);
+            row.SelectTarget.GestureRecognizers.Add(select);
             rows.Add(row);
         }
         list = new UiVirtualList<AppRow, UiSwipeRow>(108, UiWindowsSwipe.CreateRow,
@@ -64,16 +80,29 @@ internal sealed class HubPage : ContentPage
             try { Directory.CreateDirectory(installer.Root); OpenUrl(installer.Root); }
             catch (Exception ex) { Notify("Ошибка", ex.Message); }
         };
-        all.Clicked += (_, _) => SetFilter(false);
-        favorites.Clicked += (_, _) => SetFilter(true);
-        var tabs = new HorizontalStackLayout { Spacing = 8, Children = { all, favorites } };
+        all.Clicked += (_, _) => NavigateCatalog(false);
+        favorites.Clicked += (_, _) => NavigateCatalog(true);
+        var nav = new FlexLayout
+        {
+            Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap,
+            Direction = Microsoft.Maui.Layouts.FlexDirection.Row,
+            AlignItems = Microsoft.Maui.Layouts.FlexAlignItems.Start
+        };
+        foreach (var button in new[] { all, favorites })
+        {
+            button.Margin = new Thickness(0, 0, 4, 4);
+            nav.Children.Add(button);
+        }
+        Navigation = Ui.Card(nav, padding: 8);
+        details.Content = Ui.Card(Ui.Stack(8, Ui.Text("Приложение", UiTextRole.SectionTitle),
+            Ui.Text("Выберите приложение в списке.", UiTextRole.Caption, UiColorRole.Muted)));
         var tools = new FlexLayout { Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap, Direction = Microsoft.Maui.Layouts.FlexDirection.Row };
         foreach (var button in new[] { refresh, cancel, location })
         {
             button.Margin = new Thickness(0, 0, 8, 4);
             tools.Children.Add(button);
         }
-        var heading = Ui.Stack(6, tabs, tools, Ui.SettingRow("Предварительные версии", prerelease),
+        var heading = Ui.Stack(6, headingTitle, tools, Ui.SettingRow("Предварительные версии", prerelease),
             Ui.Text("Вправо — установка или обновление · влево — избранное", UiTextRole.Caption, UiColorRole.Muted));
         var root = new Grid
         {
@@ -89,7 +118,9 @@ internal sealed class HubPage : ContentPage
         listArea.Add(empty);
         root.Add(listArea, 0, 1);
         root.Add(status, 0, 2);
-        Body = root;
+        catalog = root;
+        outlet.Content = catalog;
+        Body = outlet;
         SetFilter(false);
         refresh.Clicked += async (_, _) => await RefreshAsync();
         cancel.Clicked += (_, _) => active?.Cancel();
@@ -104,14 +135,123 @@ internal sealed class HubPage : ContentPage
         UpdateButtons();
     }
 
-    internal void AttachServices(UiOverlayHost menus, UiNotificationHost messages)
-        => (overlays, notifications) = (menus, messages);
+    internal void AttachServices(UiOverlayHost menus, UiNotificationHost messages, Func<bool> detailsVisible)
+        => (overlays, notifications, hasDetailsRail) = (menus, messages, detailsVisible);
+
+    private void NavigateCatalog(bool favoriteOnly)
+    {
+        CancelReadme();
+        showingReadme = false;
+        outlet.Content = catalog;
+        SetFilter(favoriteOnly);
+        if (favoriteOnly && selected is { Favorite: false }) ClearDetails();
+    }
+
+    private void Select(AppRow row)
+    {
+        if (destroyed) return;
+        selected = row;
+        RenderDetails();
+        if (hasDetailsRail?.Invoke() != true) OpenReadme(row);
+    }
+
+    private void ClearDetails()
+    {
+        selected = null;
+        details.Content = Ui.Card(Ui.Stack(8, Ui.Text("Приложение", UiTextRole.SectionTitle),
+            Ui.Text("Выберите приложение в списке.", UiTextRole.Caption, UiColorRole.Muted)));
+    }
+
+    private void RenderDetails()
+    {
+        if (selected is not { } row || destroyed) return;
+        var title = Ui.Text(row.Spec.Name, UiTextRole.SectionTitle);
+        var icon = new Image { WidthRequest = 52, HeightRequest = 52, Aspect = Aspect.AspectFit, Source = row.Icon.Source };
+        var installed = Ui.Text(row.Local.Text ?? "", UiTextRole.Caption);
+        var remote = Ui.Text(row.Remote.Text ?? "", UiTextRole.Caption, UiColorRole.Muted);
+        var open = Ui.Button("Подробнее / README", primary: true);
+        open.Clicked += (_, _) => OpenReadme(row);
+        var install = Ui.Button(row.State is null ? "Установить" : "Проверить обновление");
+        install.IsEnabled = InstallAction(row) is not null;
+        install.Clicked += (_, _) => _ = InstallAsync(row);
+        var launch = Ui.Button("Запустить");
+        launch.IsEnabled = active is null && row.State is not null;
+        launch.Clicked += (_, _) => Launch(row);
+        var star = Ui.Button(row.Favorite ? "Убрать из избранного" : "В избранное");
+        star.Clicked += (_, _) => ToggleFavorite(row);
+        var github = Ui.Button("GitHub");
+        github.Clicked += (_, _) => OpenUrl($"https://github.com/{row.Spec.Repository}");
+        details.Content = new ScrollView { Content = Ui.Card(Ui.Stack(8, icon, title,
+            Ui.Text(row.Spec.Description), installed, remote, open, install, launch, star, github), padding: 8) };
+    }
+
+    private void CancelReadme()
+    {
+        readmeLoad?.Cancel();
+        readmeLoad = null;
+    }
+
+    private void OpenReadme(AppRow row)
+    {
+        if (destroyed) return;
+        CancelReadme();
+        selected = row;
+        showingReadme = true;
+        RenderDetails();
+        var back = Ui.Button("← К приложениям");
+        back.Clicked += (_, _) => NavigateCatalog(onlyFavorites);
+        var reload = Ui.Button("Обновить README");
+        reload.Clicked += (_, _) => OpenReadme(row);
+        var github = Ui.Button("На GitHub");
+        github.Clicked += (_, _) => OpenUrl($"https://github.com/{row.Spec.Repository}#readme");
+        var text = Ui.Text("Загрузка README…");
+        text.LineBreakMode = LineBreakMode.WordWrap;
+        var document = new VerticalStackLayout { Spacing = 10, Children = { text } };
+        var toolbar = new FlexLayout { Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap, Children = { back, reload, github } };
+        var header = Ui.Stack(8, toolbar, Ui.Text(row.Spec.Name, UiTextRole.PageTitle), Ui.Text(row.Spec.Description));
+        var view = new Grid { Padding = new Thickness(16), RowSpacing = 10,
+            RowDefinitions = { new RowDefinition(GridLength.Auto), new RowDefinition(GridLength.Star) } };
+        view.Add(header);
+        view.Add(new ScrollView { Content = document }, 0, 1);
+        outlet.Content = view;
+        var cts = new CancellationTokenSource();
+        readmeLoad = cts;
+        readmeTask = LoadReadmeAsync(row, document, text, cts);
+    }
+
+    private async Task LoadReadmeAsync(AppRow row, VerticalStackLayout document, Label text, CancellationTokenSource cts)
+    {
+        try
+        {
+            var source = await readmes.GetAsync(row.Spec, cts.Token);
+            if (destroyed || !ReferenceEquals(readmeLoad, cts)) return;
+            document.Children.Clear();
+            if (source is null) { document.Children.Add(Ui.Text("README не найден в репозитории.")); return; }
+            foreach (var block in AppReadme.Blocks(source))
+            {
+                var label = Ui.Text(block.Text, block.Heading ? UiTextRole.SectionTitle : UiTextRole.Body);
+                label.LineBreakMode = LineBreakMode.WordWrap;
+                document.Children.Add(label);
+            }
+        }
+        catch (OperationCanceledException) when (cts.IsCancellationRequested) { }
+        catch (Exception ex)
+        {
+            if (!destroyed && ReferenceEquals(readmeLoad, cts)) text.Text = "Не удалось загрузить README: " + ex.Message;
+        }
+        finally
+        {
+            if (ReferenceEquals(readmeLoad, cts)) readmeLoad = null;
+            cts.Dispose();
+        }
+    }
 
     private static string FavoriteKey(AppRow row) => "favorite:" + row.Spec.Repository;
 
     private void SetFilter(bool selected)
     {
         onlyFavorites = selected;
+        headingTitle.Text = selected ? "Избранное" : "Приложения";
         foreach (var (button, isSelected) in new[] { (all, !selected), (favorites, selected) })
         {
             button.SetDynamicResource(Button.BackgroundColorProperty, UiThemeManager.ColorKey(isSelected ? UiColorRole.Primary : UiColorRole.Button));
@@ -136,6 +276,11 @@ internal sealed class HubPage : ContentPage
             row.Favorite = !row.Favorite;
             row.UpdateTitle();
             if (onlyFavorites) UpdateList();
+            if (ReferenceEquals(selected, row))
+            {
+                if (onlyFavorites && !row.Favorite && !showingReadme) ClearDetails();
+                else RenderDetails();
+            }
             Notify(row.Spec.Name, row.Favorite ? "Добавлено в избранное." : "Удалено из избранного.");
         }
         catch (Exception ex) { Notify("Избранное", ex.Message); }
@@ -150,7 +295,7 @@ internal sealed class HubPage : ContentPage
     private void ShowMenu(AppRow row)
     {
         if (destroyed || overlays is null || row.View.Parent is null) return;
-        var actions = new List<UiOverlayAction>();
+        var actions = new List<UiOverlayAction> { new("Подробнее", () => OpenReadme(row)) };
         if (InstallAction(row) is { } install) actions.Add(install);
         if (active is null && row.State is not null)
         {
@@ -175,6 +320,7 @@ internal sealed class HubPage : ContentPage
     internal void Stop(Action release)
     {
         destroyed = true;
+        CancelReadme();
         CloseReady = null;
         if (active is null) release();
         else { ReleaseAfterWork = release; active.Cancel(); }
@@ -201,6 +347,7 @@ internal sealed class HubPage : ContentPage
         prerelease.IsEnabled = idle && x64;
         cancel.IsEnabled = !idle;
         foreach (var row in rows) row.Launch.IsEnabled = idle && x64 && row.State is not null;
+        RenderDetails();
     }
 
     private void ReadState(AppRow row)
@@ -424,6 +571,7 @@ internal sealed class HubPage : ContentPage
         public Button Launch { get; } = Ui.Button("▶");
         public Button Menu { get; } = Ui.Button("⋯");
         public Border View { get; }
+        public View SelectTarget { get; }
 
         public AppRow(AppSpec spec)
         {
@@ -442,6 +590,7 @@ internal sealed class HubPage : ContentPage
             }
             var detail = Ui.Stack(2, Title, description, Local, Remote);
             detail.VerticalOptions = LayoutOptions.Center;
+            SelectTarget = detail;
             Launch.VerticalOptions = Menu.VerticalOptions = LayoutOptions.Center;
             Launch.WidthRequest = Menu.WidthRequest = 44;
             ToolTipProperties.SetText(Launch, "Запустить " + spec.Name);

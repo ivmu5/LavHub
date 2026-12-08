@@ -26,6 +26,8 @@ English | [Русский](README.ru.md)
 
 No background service, dedicated backend, account or administrator privileges are required for the portable installation flow. Individual applications may have additional prerequisites: for example, LavOSC's virtual steering and pedal modules may require a separate vJoy installation.
 
+- Five-zone workspace with navigation on the left, application catalog in the center and selected application details on the right. Compact windows keep navigation above the catalog and open the application page directly. The application page loads the repository README (Russian preferred, English fallback) as native text with styled headings; unsupported Markdown remains literal.
+
 ## Getting started
 
 ### Requirements
@@ -79,6 +81,7 @@ src/LavHub/
   HubPage.cs           Application catalog and operation UI
   ReleaseDecision.cs   Conservative version comparison
   AppIcons.cs          Bounded repository icon loading
+  AppReadme.cs         Bounded repository README loading and text presentation
   Installer.cs         Release discovery, download and installation
   Platforms/Windows/   Windows entry point and manifest
 tests/LavHub.Checks/   Standalone installer checks
