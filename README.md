@@ -19,10 +19,10 @@ English | [Русский](README.ru.md)
 
 - Discover compatible Windows x64 releases in the official public repositories. Stable releases are selected by default; pre-releases are optional.
 - Install portable ZIP distributions on demand, with progress and cancellation.
-- View installed and available versions, switch to a different available version and launch installed applications.
+- View installed and available versions, install or update with a rightward swipe, and launch installed applications. No automatic downgrade.
 - Verify download size and SHA-256 when published; ask for explicit confirmation if a checksum is unavailable.
 - Extract into a staging directory and activate the new installation only after validation. Previously installed files remain intact.
-- Use adaptive application cards, a shared theme and Windows chrome from Laveyana.Maui.UI.
+- Use a virtualized application list, directional gestures, overlay context menus, operation notifications and Windows chrome from Laveyana.Maui.UI. Swipe left to toggle persistent favorites. Official repository icons are loaded when available; missing or unsupported images use initials.
 
 No background service, dedicated backend, account or administrator privileges are required for the portable installation flow. Individual applications may have additional prerequisites: for example, LavOSC's virtual steering and pedal modules may require a separate vJoy installation.
 
@@ -77,6 +77,8 @@ src/LavHub/
   MauiProgram.cs       MAUI and theme registration
   HubApplication.cs    Window lifecycle and single-instance guard
   HubPage.cs           Application catalog and operation UI
+  ReleaseDecision.cs   Conservative version comparison
+  AppIcons.cs          Bounded repository icon loading
   Installer.cs         Release discovery, download and installation
   Platforms/Windows/   Windows entry point and manifest
 tests/LavHub.Checks/   Standalone installer checks
