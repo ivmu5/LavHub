@@ -252,7 +252,7 @@ internal sealed class HubPage : ContentPage
     private void OpenReadme(AppRow row)
     {
         if (destroyed) return;
-        CancelReadme();
+        LeaveReadme();
         selected = row;
         showingServer = false;
         showingReadme = true;
@@ -277,6 +277,7 @@ internal sealed class HubPage : ContentPage
         SemanticProperties.SetDescription(favoriteSwitch, "Избранное: " + row.Spec.Name);
         favoriteSwitch.Toggled += (_, e) =>
         {
+            if (!ReferenceEquals(pageFavorite, favoriteSwitch) || !ReferenceEquals(selected, row)) return;
             SetFavorite(row, e.Value);
             if (favoriteSwitch.IsToggled != row.Favorite) favoriteSwitch.IsToggled = row.Favorite;
         };
