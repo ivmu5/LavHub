@@ -19,10 +19,12 @@ English | [Русский](README.ru.md)
 
 - Discover compatible Windows x64 releases in the official public repositories. Stable releases are selected by default; pre-releases are optional.
 - Install portable ZIP distributions on demand, with progress and cancellation.
-- View installed and available versions, switch to a different available version and launch installed applications.
+- View installed and available versions, update and launch installed applications.
+- Swipe right to check the selected channel and install or update. Swipe left to toggle a favorite. Favorites persist between launches and appear first in the catalog.
+- Open the row's action menu with its button or a right-click. It includes launch, install or update, favorites and the release page when applicable.
 - Verify download size and SHA-256 when published; ask for explicit confirmation if a checksum is unavailable.
 - Extract into a staging directory and activate the new installation only after validation. Previously installed files remain intact.
-- Use adaptive application cards, a shared theme and Windows chrome from Laveyana.Maui.UI.
+- Use the library's virtualized list, swipe rows, action menus, background jobs, notifications, theme and Windows chrome.
 
 No background service, dedicated backend, account or administrator privileges are required for the portable installation flow. Individual applications may have additional prerequisites: for example, LavOSC's virtual steering and pedal modules may require a separate vJoy installation.
 
@@ -83,7 +85,7 @@ tests/LavHub.Checks/   Standalone installer checks
 .github/workflows/    Windows build and checks
 ```
 
-The installer is independent of MAUI controls. Its catalog identifies official GitHub repositories and expected Windows ZIP archives. Release checks currently examine up to 100 releases per repository. The installer does not execute downloaded programs automatically.
+The installer is independent of MAUI controls. Its catalog identifies official GitHub repositories and expected Windows ZIP archives. Each install or update command asks GitHub to revalidate the selected channel before acting. Equal versions produce a notification. Older versions are blocked. A replacement with unordered tags requires explicit confirmation for the current installed tag. Release checks examine up to 100 releases per repository. Downloading and unpacking run in a scoped I/O job with a cancellable progress notification.
 
 ### Local storage
 

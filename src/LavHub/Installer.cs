@@ -1,6 +1,8 @@
+using System.Collections.Concurrent;
 using System.IO;
 using System.IO.Compression;
 using System.Net.Http;
+using System.Net.Http.Headers;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -15,6 +17,15 @@ public sealed record Package(Release Release, Asset Asset);
 public sealed record Installation(string Tag, string Directory, string Executable, string Sha256);
 public sealed record ProgressInfo(string Message, double? Percent = null);
 
+public enum InstallDecision
+{
+    Install,
+    Update,
+    Current,
+    NewerInstalled,
+    NeedsConfirmation
+}
+
 public sealed class Installer
 {
     public static readonly AppSpec[] Catalog = [
@@ -24,6 +35,7 @@ public sealed class Installer
     private static readonly Regex WindowsX64 = new(@"(?:^|[-_.])win(?:dows)?[-_.]?x64(?:[-_.]|$)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     private const long MaxArchive = 2L * 1024 * 1024 * 1024;
     private const long MaxExpanded = 8L * 1024 * 1024 * 1024;
+    private readonly ConcurrentDictionary<string, byte> installing = new(StringComparer.OrdinalIgnoreCase);
     private readonly HttpClient http;
     public string Root { get; }
     public Installer(HttpClient http, string root) { this.http = http; Root = Path.GetFullPath(root); }
@@ -40,6 +52,7 @@ public sealed class Installer
     {
         if (!File.Exists(StatePath(app))) return null;
         var state = JsonSerializer.Deserialize<Installation>(File.ReadAllText(StatePath(app)), Json) ?? throw new InvalidDataException("Некорректное состояние установки.");
+        if (string.IsNullOrWhiteSpace(state.Tag)) throw new InvalidDataException("В состоянии установки отсутствует версия.");
         var exe = ResolveExecutable(app, state);
         if (!File.Exists(exe)) throw new InvalidDataException("Файл установленного приложения отсутствует.");
         return state;
@@ -61,12 +74,39 @@ public sealed class Installer
         }
         return null;
     }
+
+    public static InstallDecision CompareVersions(string? installedTag, string availableTag)
+    {
+        if (installedTag is null) return InstallDecision.Install;
+        if (string.Equals(installedTag, availableTag, StringComparison.Ordinal)) return InstallDecision.Current;
+        var installed = ParseNumericTag(installedTag);
+        var available = ParseNumericTag(availableTag);
+        if (installed is null || available is null) return InstallDecision.NeedsConfirmation;
+        int comparison = installed.CompareTo(available);
+        return comparison switch
+        {
+            > 0 => InstallDecision.NewerInstalled,
+            < 0 => InstallDecision.Update,
+            _ => InstallDecision.Current
+        };
+    }
+
+    private static Version? ParseNumericTag(string tag)
+    {
+        var version = tag.AsSpan();
+        if (version.Length > 0 && version[0] is 'v' or 'V') version = version[1..];
+        if (version.IndexOfAnyExcept("0123456789.") >= 0 || !Version.TryParse(version, out var parsed)) return null;
+        return new Version(parsed.Major, parsed.Minor, Math.Max(parsed.Build, 0), Math.Max(parsed.Revision, 0));
+    }
+
     public async Task<Package?> GetPackageAsync(AppSpec app, bool prerelease, CancellationToken token)
     {
-        using var response = await http.GetAsync($"https://api.github.com/repos/{app.Repository}/releases?per_page=100", token);
+        using var request = new HttpRequestMessage(HttpMethod.Get, $"https://api.github.com/repos/{app.Repository}/releases?per_page=100");
+        request.Headers.CacheControl = new CacheControlHeaderValue { NoCache = true };
+        using var response = await http.SendAsync(request, token).ConfigureAwait(false);
         response.EnsureSuccessStatusCode();
-        await using var stream = await response.Content.ReadAsStreamAsync(token);
-        var releases = await JsonSerializer.DeserializeAsync<Release[]>(stream, Json, token) ?? [];
+        await using var stream = await response.Content.ReadAsStreamAsync(token).ConfigureAwait(false);
+        var releases = await JsonSerializer.DeserializeAsync<Release[]>(stream, Json, token).ConfigureAwait(false) ?? [];
         return SelectPackage(releases, prerelease);
     }
     private static Uri AssetUri(AppSpec app, Asset asset)
@@ -99,7 +139,33 @@ public sealed class Installer
         return matches[0];
     }
     private static bool IsSha(string value) => value.Length == 64 && value.All(Uri.IsHexDigit);
-    public async Task<Installation> InstallAsync(AppSpec app, Package package, string? expectedDigest, IProgress<ProgressInfo> progress, CancellationToken token)
+    public async Task<Installation> InstallAsync(AppSpec app, Package package, string? expectedDigest,
+        IProgress<ProgressInfo> progress, CancellationToken token, string? confirmedInstalledTag = null)
+    {
+        token.ThrowIfCancellationRequested();
+        if (!installing.TryAdd(app.Name, 0))
+            throw new InvalidOperationException($"Для {app.Name} уже выполняется установка.");
+        try
+        {
+            var current = ReadInstallation(app);
+            var decision = CompareVersions(current?.Tag, package.Release.Tag);
+            if (decision == InstallDecision.Current) return current!;
+            if (decision == InstallDecision.NewerInstalled)
+                throw new InvalidOperationException("Установленная версия новее доступной.");
+            if (decision == InstallDecision.NeedsConfirmation &&
+                !string.Equals(current?.Tag, confirmedInstalledTag, StringComparison.Ordinal))
+                throw new InvalidOperationException("Смену версии нужно подтвердить для текущей установки.");
+
+            return await InstallCoreAsync(app, package, expectedDigest, progress, token).ConfigureAwait(false);
+        }
+        finally
+        {
+            installing.TryRemove(app.Name, out _);
+        }
+    }
+
+    private async Task<Installation> InstallCoreAsync(AppSpec app, Package package, string? expectedDigest,
+        IProgress<ProgressInfo> progress, CancellationToken token)
     {
         if (package.Asset.Size <= 0 || package.Asset.Size > MaxArchive) throw new InvalidDataException("Неподдерживаемый размер архива.");
         if (expectedDigest is not null && !IsSha(expectedDigest)) throw new InvalidDataException("Некорректный SHA-256.");
@@ -143,6 +209,7 @@ public sealed class Installer
             var state = new Installation(package.Release.Tag, versionDirectory, relativeExe, digest);
             var temp = Path.Combine(work, "current.json");
             File.WriteAllText(temp, JsonSerializer.Serialize(state, Json));
+            token.ThrowIfCancellationRequested();
             File.Move(temp, StatePath(app), overwrite: true);
             committed = true;
             return state;
