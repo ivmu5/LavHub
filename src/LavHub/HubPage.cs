@@ -504,11 +504,18 @@ internal sealed class HubPage : ContentPage
         var package = await CheckReleaseAsync(row, token);
         if (package is null)
             return prerelease.IsToggled ? "Подходящего релиза нет." : "Стабильного релиза нет. Можно проверить предварительные версии.";
+        string? confirmedInstalledTag = null;
         switch (ReleaseDecision.Get(row.State?.Tag, package.Release.Tag))
         {
             case ReleaseAction.Current: return $"Установлена последняя версия: {row.State!.Tag}.";
             case ReleaseAction.NewerInstalled: return $"Установлена более новая версия: {row.State!.Tag}. Понижение не выполняется.";
-            case ReleaseAction.Unknown: return "Не удалось безопасно сравнить версии. Установка не выполняется.";
+            case ReleaseAction.Unknown:
+                var previousTag = row.State!.Tag;
+                if (!await ConfirmAsync("Порядок версий неизвестен",
+                        $"Заменить {previousTag} на {package.Release.Tag}? Предыдущие файлы сохранятся.", token))
+                    return "Установка отменена.";
+                confirmedInstalledTag = previousTag;
+                break;
         }
         var processes = Process.GetProcessesByName(Path.GetFileNameWithoutExtension(row.Spec.Executable));
         try { if (processes.Length != 0) throw new InvalidOperationException($"Закройте {row.Spec.Name} перед установкой."); }
@@ -531,7 +538,7 @@ internal sealed class HubPage : ContentPage
             status.Text = $"{row.Spec.Name}: {p.Message}";
             UpdateCard(card, p.Message, p.Percent / 100);
         });
-        await installer.InstallAsync(row.Spec, package, digest, progress, token);
+        await installer.InstallAsync(row.Spec, package, digest, progress, token, confirmedInstalledTag);
         if (!destroyed)
         {
             ReadState(row);
@@ -559,10 +566,12 @@ internal sealed class HubPage : ContentPage
         var session = overlays.Show(content, new UiOverlayOptions { IsModal = true, DismissOnBack = true, DismissOnOutsideTap = false });
         yes.Clicked += (_, _) => { accepted = true; session.Close(); };
         no.Clicked += (_, _) => session.Close();
-        using var registration = token.Register(() => Dispatcher.Dispatch(() => session.Close()));
-        await session.Completion;
-        token.ThrowIfCancellationRequested();
-        return accepted;
+        try
+        {
+            await session.Completion.WaitAsync(token);
+            return accepted && session.CloseError is null;
+        }
+        finally { session.Close(); }
     }
 
     private void OpenInstalledFolder(AppRow row)
