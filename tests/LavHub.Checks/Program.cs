@@ -22,6 +22,13 @@ var markdown = AppReadme.Blocks("# Title\n\nDescription\n\n" + "```text\n# Not a
 Check(markdown.Count(block => block.Heading) == 2, "README headings are distinguished from fenced code");
 Check(markdown.Any(block => !block.Heading && block.Text.Contains("# Not a heading")), "README preserves fenced code");
 Check(markdown.Any(block => block.Text.Contains("<script>literal</script>")), "README retains HTML as literal text");
+var pulse = Installer.Catalog.Single(item => item.Repository == "ivmu5/LavPulse");
+var osc = Installer.Catalog.Single(item => item.Repository == "ivmu5/LavOSC");
+Check(CatalogFilter.Matches(pulse, false, CatalogCategory.All, false), "all applications includes non-favorites");
+Check(CatalogFilter.Matches(pulse, true, CatalogCategory.Music, true), "favorite and category filters intersect");
+Check(!CatalogFilter.Matches(osc, true, CatalogCategory.Music, true), "category filters exclude unrelated favorites");
+Check(!CatalogFilter.Matches(pulse, false, CatalogCategory.Music, true), "favorite filter excludes non-favorites");
+Check(CatalogFilter.Matches(osc, false, CatalogCategory.Control, false), "OSC categorized as control");
 var app = Installer.Catalog[0];
 var now = DateTimeOffset.UtcNow;
 var payload = Zip(("nested/" + app.Executable, "test executable"), ("nested/data.dll", "test dll"));
