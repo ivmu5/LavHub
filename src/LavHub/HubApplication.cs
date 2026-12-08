@@ -4,10 +4,12 @@ using Laveyana.Maui.UI.Controls;
 using Laveyana.Maui.UI.Core;
 using Laveyana.Maui.UI.Dispatching;
 using Laveyana.Maui.UI.Input;
+using Laveyana.Maui.UI.Scheduling;
 using Laveyana.Maui.UI.Windowing;
 using Laveyana.Maui.UI.Windows.Input;
 using Laveyana.Maui.UI.Themes;
 using Laveyana.Maui.UI.Windows.Windowing;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Maui;
 using Microsoft.Maui.Controls;
 using Microsoft.UI.Windowing;
@@ -41,15 +43,17 @@ public sealed class HubApplication : Application
         }
         created = true;
         var http = new HttpClient { Timeout = TimeSpan.FromSeconds(60) };
+        var imageHttp = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false });
         UiScope? applicationScope = null;
         UiWorkspaceWindow? workspace = null;
+        UiJobGroup? jobs = null;
         try
         {
             http.DefaultRequestHeaders.UserAgent.ParseAdd("LavHub/0.1.0");
             http.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");
             var root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                 "Laveyana", "LavHub", "Applications");
-            var page = new HubPage(new Installer(http, root), new AppIcons(http), new AppReadme(http));
+            var page = new HubPage(new Installer(http, root), new AppIcons(imageHttp), new AppReadme(http));
             var window = new Window(page)
             {
                 Title = "LavHub", Width = 1200, Height = 720, MinimumWidth = 480, MinimumHeight = 440
@@ -73,7 +77,8 @@ public sealed class HubApplication : Application
                 .Build();
             workspace = new UiWorkspaceFactory(definition).AttachOwned(window, applicationScope.CreateChild(UiScopeKind.Window), dispatcher);
             var input = new UiInputRouter(dispatcher);
-            page.AttachServices(workspace.UseOverlays(input), workspace.UseNotifications(),
+            var catalogJobs = jobs = workspace.Context.Services.GetRequiredService<UiJobScheduler>().CreateGroup(HubPage.CatalogWork);
+            page.AttachServices(workspace.UseOverlays(input), workspace.UseNotifications(), catalogJobs,
                 () => workspace.IsSectionVisible(UiWorkspaceSlots.Actions));
             UiWindowsInputAdapter? nativeInput = null;
             UiWindowsChrome? chrome = null;
@@ -116,18 +121,20 @@ public sealed class HubApplication : Application
                 catch (Exception ex) { Debug.WriteLine(ex); }
                 page.Stop(async () =>
                 {
+                    try { await catalogJobs.DisposeAsync(); }
+                    catch (Exception ex) { Debug.WriteLine(ex); }
                     try { await workspace.DisposeAsync(); }
                     catch (Exception ex) { Debug.WriteLine(ex); }
                     finally
                     {
                         try { await applicationScope.DisposeAsync(); }
                         catch (Exception ex) { Debug.WriteLine(ex); }
-                        finally { http.Dispose(); guard.Dispose(); created = false; }
+                        finally { imageHttp.Dispose(); http.Dispose(); guard.Dispose(); created = false; }
                     }
                 });
             };
             return window;
         }
-        catch { workspace?.RequestStop(); applicationScope?.RequestStop(); http.Dispose(); guard.Dispose(); created = false; throw; }
+        catch { jobs?.RequestStop(); workspace?.RequestStop(); applicationScope?.RequestStop(); imageHttp.Dispose(); http.Dispose(); guard.Dispose(); created = false; throw; }
     }
 }

@@ -8,8 +8,28 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '10.0.x'
+      - if: github.head_ref == 'chore/laveyana-ui-candidate' || github.ref_name == 'chore/laveyana-ui-candidate'
+        uses: actions/checkout@v4
+        with:
+          repository: ivmu5/Laveyana.Maui.UI
+          ref: 2a1750f96fd07f453c04f057e27d4ea36b1ca8d3
+          path: .ui-candidate
+          persist-credentials: false
+      - if: github.head_ref == 'chore/laveyana-ui-candidate' || github.ref_name == 'chore/laveyana-ui-candidate'
+        name: Select candidate SDK
+        run: Copy-Item .ui-candidate/global.json global.json
       - run: dotnet run --project tests/LavHub.Checks -c Release
       - run: dotnet workload install maui-windows
+      - if: github.head_ref == 'chore/laveyana-ui-candidate' || github.ref_name == 'chore/laveyana-ui-candidate'
+        name: Pack exact shared UI candidate
+        working-directory: .ui-candidate
+        shell: pwsh
+        run: |
+          dotnet pack src/Laveyana.Maui.UI -c Release -o ../artifacts/ui-candidate
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet pack src/Laveyana.Maui.UI.Windows -c Release -o ../artifacts/ui-candidate
+      - if: github.head_ref == 'chore/laveyana-ui-candidate' || github.ref_name == 'chore/laveyana-ui-candidate'
+        run: dotnet nuget add source "${{ github.workspace }}/artifacts/ui-candidate" --name ui-candidate
       - run: dotnet build LavHub.slnx -c Debug -p:Platform=x64
       - run: dotnet publish src/LavHub -c Release -p:Platform=x64 -r win-x64 --self-contained true -p:WindowsAppSDKSelfContained=true -o artifacts/LavHub
       - uses: actions/upload-artifact@v4
