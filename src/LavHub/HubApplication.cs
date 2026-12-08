@@ -2,8 +2,11 @@ using System.Diagnostics;
 using System.Net.Http;
 using Laveyana.Maui.UI.Controls;
 using Laveyana.Maui.UI.Core;
-using Laveyana.Maui.UI.Themes;
+using Laveyana.Maui.UI.Dispatching;
+using Laveyana.Maui.UI.Input;
+using Laveyana.Maui.UI.Windowing;
 using Laveyana.Maui.UI.Windows.Input;
+using Laveyana.Maui.UI.Themes;
 using Laveyana.Maui.UI.Windows.Windowing;
 using Microsoft.Maui;
 using Microsoft.Maui.Controls;
@@ -38,22 +41,30 @@ public sealed class HubApplication : Application
         }
         created = true;
         var http = new HttpClient { Timeout = TimeSpan.FromSeconds(60) };
-        UiScope? application = null;
+        UiScope? applicationScope = null;
+        UiWorkspaceWindow? workspace = null;
         try
         {
             http.DefaultRequestHeaders.UserAgent.ParseAdd("LavHub/0.1.0");
             http.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");
             var root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                 "Laveyana", "LavHub", "Applications");
-            var page = new HubPage(new Installer(http, root));
+            var page = new HubPage(new Installer(http, root), new AppIcons(http));
             var window = new Window(page)
             {
                 Title = "LavHub", Width = 800, Height = 620, MinimumWidth = 480, MinimumHeight = 440
             };
-            var scope = application = scopes.CreateApplication();
-            page.Attach(window, scope);
+            var dispatcher = new MauiUiDispatcher(window.Dispatcher);
+            applicationScope = scopes.CreateApplication();
+            var definition = new UiWorkspaceBuilder()
+                .View(UiWorkspaceSlots.Content, _ => page.Body, ownsView: false)
+                .Fallback("catalog", profile => profile.Place(new UiWorkspacePlacement(UiWorkspaceSlots.Content)))
+                .Build();
+            workspace = new UiWorkspaceFactory(definition).AttachOwned(window, applicationScope.CreateChild(UiScopeKind.Window), dispatcher);
+            var input = new UiInputRouter(dispatcher);
+            page.AttachServices(workspace.UseOverlays(input), workspace.UseNotifications());
+            UiWindowsInputAdapter? nativeInput = null;
             UiWindowsChrome? chrome = null;
-            UiWindowsInputAdapter? input = null;
             AppWindow? appWindow = null;
             void ThemeChanged(object? sender, EventArgs e) => chrome?.ApplyTheme(themes.Current);
             void Closing(AppWindow sender, AppWindowClosingEventArgs e) => e.Cancel = !page.RequestClose();
@@ -68,50 +79,43 @@ public sealed class HubApplication : Application
                     var theme = themes.Current;
                     chrome = UiWindowsChrome.Attach(window, new UiChromeOptions
                     {
-                        Title = "LavHub", CaptionOpacity = 255, InputRouter = page.Input,
+                        Title = "LavHub", CaptionOpacity = 255, InputRouter = input,
                         Background = theme[UiColorRole.Background], Surface = theme[UiColorRole.Card],
                         Text = theme[UiColorRole.Text], Accent = theme[UiColorRole.Accent],
                         Border = theme[UiColorRole.Border], ToolbarOpacity = theme.IsAmoled ? (byte)0 : (byte)230
                     });
                     if (chrome is not null)
                     {
-                        page.Padding = new Thickness(0, chrome.ContentInset, 0, 0);
+                        workspace.Root.Margin = new Thickness(0, chrome.ContentInset, 0, 0);
                         themes.ThemeChanged += ThemeChanged;
                     }
-                    input = UiWindowsInputAdapter.Attach(window, page.Input);
                 }
-                catch (Exception ex) { page.Notify("Ошибка окна", ex.Message); }
+                catch (Exception ex) { Debug.WriteLine(ex); }
+                try { nativeInput = UiWindowsInputAdapter.Attach(window, input); }
+                catch (Exception ex) { Debug.WriteLine(ex); }
             };
-            window.Destroying += async (_, _) =>
+            window.Destroying += (_, _) =>
             {
                 if (appWindow is not null) appWindow.Closing -= Closing;
                 themes.ThemeChanged -= ThemeChanged;
-                try
+                try { nativeInput?.Dispose(); }
+                catch (Exception ex) { Debug.WriteLine(ex); }
+                try { chrome?.Dispose(); }
+                catch (Exception ex) { Debug.WriteLine(ex); }
+                page.Stop(async () =>
                 {
-                    try { input?.Dispose(); }
+                    try { await workspace.DisposeAsync(); }
+                    catch (Exception ex) { Debug.WriteLine(ex); }
                     finally
                     {
-                        try { chrome?.Dispose(); }
-                        finally { await page.StopAsync(); }
+                        try { await applicationScope.DisposeAsync(); }
+                        catch (Exception ex) { Debug.WriteLine(ex); }
+                        finally { http.Dispose(); guard.Dispose(); created = false; }
                     }
-                }
-                catch (Exception failure) { Debug.WriteLine(failure); }
-                finally
-                {
-                    try { await scope.DisposeAsync(); }
-                    catch (Exception failure) { Debug.WriteLine(failure); }
-                    finally { http.Dispose(); guard.Dispose(); created = false; }
-                }
+                });
             };
             return window;
         }
-        catch
-        {
-            application?.RequestStop();
-            http.Dispose();
-            guard.Dispose();
-            created = false;
-            throw;
-        }
+        catch { workspace?.RequestStop(); applicationScope?.RequestStop(); http.Dispose(); guard.Dispose(); created = false; throw; }
     }
 }

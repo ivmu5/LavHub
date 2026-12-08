@@ -1,114 +1,167 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using Laveyana.Maui.UI.Controls;
-using Laveyana.Maui.UI.Core;
 using Laveyana.Maui.UI.Design;
-using Laveyana.Maui.UI.Dispatching;
-using Laveyana.Maui.UI.Input;
 using Laveyana.Maui.UI.Layout;
 using Laveyana.Maui.UI.Notifications;
 using Laveyana.Maui.UI.Overlays;
-using Laveyana.Maui.UI.Resources;
-using Laveyana.Maui.UI.Scheduling;
 using Laveyana.Maui.UI.Themes;
-using Laveyana.Maui.UI.Windowing;
-using Laveyana.Maui.UI.Windows.Controls;
 using Laveyana.Maui.UI.Windows.Input;
-using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Maui;
 using Microsoft.Maui.Controls;
-using Microsoft.Maui.Dispatching;
 using Microsoft.Maui.Storage;
 
 namespace LavHub;
 
 internal sealed class HubPage : ContentPage
 {
-    internal static readonly UiKey<UiResourceGroup> CatalogWork = new("LavHub.Catalog");
-    private static readonly UiJobOptions ReadWork = new(new(CatalogWork, Reads: 1), UiJobExecution.Io);
-    private static readonly UiJobOptions InstallWork = new(new(CatalogWork, Reads: 1, Writes: 1), UiJobExecution.Io);
-
     private readonly Installer installer;
-    private readonly AppEntry[] entries;
-    private readonly UiVirtualList<AppEntry, CatalogRow> catalog;
-    private readonly Grid layout;
+    private readonly AppIcons icons;
+    private readonly List<AppRow> rows = [];
+    private readonly UiVirtualList<AppRow, UiSwipeRow> list;
     private readonly Microsoft.Maui.Controls.Switch prerelease = Ui.Switch();
-    private readonly Button refresh = Ui.Button("Проверить релизы", primary: true);
-    private readonly bool x64 = RuntimeInformation.OSArchitecture == Architecture.X64;
-    private UiWorkspaceWindow? workspace;
+    private readonly Button refresh = Ui.Button("Проверить");
+    private readonly Button cancel = Ui.Button("Отменить");
+    private readonly Button all = Ui.Button("Все приложения", primary: true);
+    private readonly Button favorites = Ui.Button("Избранное");
+    private readonly Label status = Ui.Text("", UiTextRole.Secondary, UiColorRole.Muted);
+    private readonly Label empty = Ui.Text("В избранном пока нет приложений.", UiTextRole.Secondary, UiColorRole.Muted);
     private UiOverlayHost? overlays;
     private UiNotificationHost? notifications;
-    private UiJobGroup? jobs;
     private CancellationTokenSource? active;
-    private Task? activeWork;
-    private bool closeRequested, loaded, destroyed;
-
+    private readonly bool x64 = RuntimeInformation.OSArchitecture == Architecture.X64;
+    private bool closeRequested, loaded, destroyed, onlyFavorites;
     internal Action? CloseReady { get; set; }
-    internal UiInputRouter Input { get; }
+    internal Action? ReleaseAfterWork { get; set; }
+    internal View Body { get; }
 
-    internal HubPage(Installer installer)
+    public HubPage(Installer installer, AppIcons icons)
     {
         this.installer = installer;
+        this.icons = icons;
         Title = "LavHub";
-        Input = new(new MauiUiDispatcher(Dispatcher));
         SetDynamicResource(BackgroundColorProperty, UiThemeManager.ColorKey(UiColorRole.Background));
-        entries = Installer.Catalog.Select(spec => new AppEntry(this, spec)).ToArray();
-        catalog = new UiVirtualList<AppEntry, CatalogRow>(112, () => new CatalogRow(this),
-            static (row, entry, _) => row.Bind(entry), static row => row.Release(), spacing: 8)
+        foreach (var spec in Installer.Catalog)
         {
-            ScrollAnchorKey = static entry => entry.Spec.Repository
-        };
-        SortCatalog();
-
-        var location = Ui.Button("Открыть папку приложений");
-        location.Clicked += (_, _) => OpenFolder();
-        var header = Ui.Stack(8, Ui.Text("Приложения", UiTextRole.PageTitle),
-            Ui.SettingRow("Включать предварительные версии", prerelease));
-        var footer = new FlexLayout { Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap };
-        refresh.Margin = new Thickness(0, 0, 8, 0);
-        footer.Children.Add(refresh);
-        footer.Children.Add(location);
-        layout = new Grid
+            var row = new AppRow(spec);
+            try { row.Favorite = Preferences.Default.Get(FavoriteKey(row), false); }
+            catch (Exception ex) { Debug.WriteLine(ex); }
+            row.UpdateTitle();
+            ReadState(row);
+            row.Menu.Clicked += (_, _) => ShowMenu(row);
+            row.Launch.Clicked += (_, _) => Launch(row);
+            var context = new TapGestureRecognizer { Buttons = ButtonsMask.Secondary };
+            context.Tapped += (_, _) => ShowMenu(row);
+            row.View.GestureRecognizers.Add(context);
+            rows.Add(row);
+        }
+        list = new UiVirtualList<AppRow, UiSwipeRow>(108, UiWindowsSwipe.CreateRow,
+            (view, row, _) => view.Bind(row.View, () => InstallAction(row), () => FavoriteAction(row)),
+            view => view.Unbind(), spacing: 6) { ScrollAnchorKey = row => row.Spec.Repository };
+        var location = Ui.Button("Папка приложений");
+        location.Clicked += (_, _) =>
         {
-            Padding = new Thickness(20),
-            RowSpacing = 12,
-            RowDefinitions = [new(GridLength.Auto), new(GridLength.Star), new(GridLength.Auto)],
+            try { Directory.CreateDirectory(installer.Root); OpenUrl(installer.Root); }
+            catch (Exception ex) { Notify("Ошибка", ex.Message); }
         };
-        layout.Add(header);
-        layout.Add(catalog, 0, 1);
-        layout.Add(footer, 0, 2);
-
+        all.Clicked += (_, _) => SetFilter(false);
+        favorites.Clicked += (_, _) => SetFilter(true);
+        var tabs = new HorizontalStackLayout { Spacing = 8, Children = { all, favorites } };
+        var tools = new FlexLayout { Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap, Direction = Microsoft.Maui.Layouts.FlexDirection.Row };
+        foreach (var button in new[] { refresh, cancel, location })
+        {
+            button.Margin = new Thickness(0, 0, 8, 4);
+            tools.Children.Add(button);
+        }
+        var heading = Ui.Stack(6, tabs, tools, Ui.SettingRow("Предварительные версии", prerelease),
+            Ui.Text("Вправо — установка или обновление · влево — избранное", UiTextRole.Caption, UiColorRole.Muted));
+        var root = new Grid
+        {
+            Padding = new Thickness(16), RowSpacing = 8, MaximumWidthRequest = 1000,
+            HorizontalOptions = LayoutOptions.Fill,
+            RowDefinitions = { new RowDefinition(GridLength.Auto), new RowDefinition(GridLength.Star), new RowDefinition(GridLength.Auto) }
+        };
+        root.Add(heading);
+        var listArea = new Grid();
+        listArea.Add(list);
+        empty.HorizontalOptions = LayoutOptions.Center;
+        empty.VerticalOptions = LayoutOptions.Center;
+        listArea.Add(empty);
+        root.Add(listArea, 0, 1);
+        root.Add(status, 0, 2);
+        Body = root;
+        SetFilter(false);
         refresh.Clicked += async (_, _) => await RefreshAsync();
+        cancel.Clicked += (_, _) => active?.Cancel();
         prerelease.Toggled += async (_, _) => { if (loaded) await RefreshAsync(); };
         Loaded += async (_, _) =>
         {
             if (loaded || destroyed) return;
             loaded = true;
-            foreach (var entry in entries) ReadState(entry);
-            UpdateControls();
             if (x64) await RefreshAsync();
-            else Notify("LavHub", "Эта версия поддерживает только Windows x64.");
+            else { status.Text = "Эта версия поддерживает только Windows x64."; UpdateButtons(); }
         };
-        UpdateControls();
+        UpdateButtons();
     }
 
-    internal void Attach(Window window, UiScope application)
+    internal void AttachServices(UiOverlayHost menus, UiNotificationHost messages)
+        => (overlays, notifications) = (menus, messages);
+
+    private static string FavoriteKey(AppRow row) => "favorite:" + row.Spec.Repository;
+
+    private void SetFilter(bool selected)
     {
-        var definition = new UiWorkspaceBuilder()
-            .View(UiWorkspaceSlots.Content, _ => layout, ownsView: false)
-            .Fallback("Catalog", profile => profile.Place(new(UiWorkspaceSlots.Content)))
-            .Build();
-        workspace = new UiWorkspaceFactory(definition).AttachOwned(window, application.CreateChild(UiScopeKind.Window));
-        overlays = workspace.UseOverlays(Input);
-        notifications = workspace.UseNotifications(new UiNotificationStyle
+        onlyFavorites = selected;
+        foreach (var (button, isSelected) in new[] { (all, !selected), (favorites, selected) })
         {
-            SplitNotificationFlow = true,
-            Dismiss = "Закрыть", Minimize = "Свернуть в значок", Expand = "Развернуть",
-            ExpandDetails = "Развернуть уведомление", CollapseDetails = "Свернуть уведомление",
-            ClearCompleted = "Очистить завершённые",
-            StyleNativeCompactButton = UiWindowsNotificationStyle.StyleCompactButton
-        });
-        jobs = workspace.Context.Services.GetRequiredService<UiJobScheduler>().CreateGroup(CatalogWork);
+            button.SetDynamicResource(Button.BackgroundColorProperty, UiThemeManager.ColorKey(isSelected ? UiColorRole.Primary : UiColorRole.Button));
+            button.SetDynamicResource(Button.TextColorProperty, UiThemeManager.ColorKey(isSelected ? UiColorRole.OnPrimary : UiColorRole.Text));
+        }
+        UpdateList();
+    }
+
+    private void UpdateList()
+    {
+        var visible = rows.Where(row => !onlyFavorites || row.Favorite).ToArray();
+        list.SetItems(visible);
+        empty.IsVisible = visible.Length == 0;
+    }
+
+    private void ToggleFavorite(AppRow row)
+    {
+        if (destroyed) return;
+        try
+        {
+            Preferences.Default.Set(FavoriteKey(row), !row.Favorite);
+            row.Favorite = !row.Favorite;
+            row.UpdateTitle();
+            if (onlyFavorites) UpdateList();
+            Notify(row.Spec.Name, row.Favorite ? "Добавлено в избранное." : "Удалено из избранного.");
+        }
+        catch (Exception ex) { Notify("Избранное", ex.Message); }
+    }
+
+    private UiOverlayAction? FavoriteAction(AppRow row) => destroyed ? null :
+        new(row.Favorite ? "Убрать из избранного" : "В избранное", () => ToggleFavorite(row));
+
+    private UiOverlayAction? InstallAction(AppRow row) => destroyed || !x64 || active is not null ? null :
+        new(row.State is null ? "Установить" : "Проверить обновление", () => _ = InstallAsync(row));
+
+    private void ShowMenu(AppRow row)
+    {
+        if (destroyed || overlays is null || row.View.Parent is null) return;
+        var actions = new List<UiOverlayAction>();
+        if (InstallAction(row) is { } install) actions.Add(install);
+        if (active is null && row.State is not null)
+        {
+            actions.Add(new("Запустить", () => Launch(row)));
+            actions.Add(new("Открыть папку", () => OpenInstalledFolder(row)));
+        }
+        if (FavoriteAction(row) is { } favorite) actions.Add(favorite);
+        actions.Add(new("Релизы на GitHub", () => OpenUrl($"https://github.com/{row.Spec.Repository}/releases")));
+        actions.Add(new("Репозиторий", () => OpenUrl($"https://github.com/{row.Spec.Repository}")));
+        try { overlays.ShowMenu(row.Menu, actions); }
+        catch (Exception ex) { Notify("Контекстное меню", ex.Message); }
     }
 
     internal bool RequestClose()
@@ -119,204 +172,219 @@ internal sealed class HubPage : ContentPage
         return false;
     }
 
-    internal async Task StopAsync()
+    internal void Stop(Action release)
     {
         destroyed = true;
         CloseReady = null;
-        active?.Cancel();
+        if (active is null) release();
+        else { ReleaseAfterWork = release; active.Cancel(); }
+    }
+
+    private void OpenUrl(string url)
+    {
+        try { Process.Start(new ProcessStartInfo(url) { UseShellExecute = true })?.Dispose(); }
+        catch (Exception ex) { Notify("Ошибка", ex.Message); }
+    }
+
+    private void Notify(string title, string message)
+    {
+        if (destroyed) return;
+        status.Text = message;
+        try { notifications?.TryShowNotification(title, message, out _); }
+        catch (Exception ex) { Debug.WriteLine(ex); }
+    }
+
+    private void UpdateButtons()
+    {
+        bool idle = active is null;
+        refresh.IsEnabled = idle && x64;
+        prerelease.IsEnabled = idle && x64;
+        cancel.IsEnabled = !idle;
+        foreach (var row in rows) row.Launch.IsEnabled = idle && x64 && row.State is not null;
+    }
+
+    private void ReadState(AppRow row)
+    {
         try
         {
-            if (activeWork is { } work) await work;
+            row.State = installer.ReadInstallation(row.Spec);
+            row.StateError = false;
+            row.Local.Text = row.State is null ? "Не установлено через LavHub" : $"Установлено: {row.State.Tag}";
         }
-        finally
+        catch (Exception ex)
         {
-            try { if (jobs is not null) await jobs.DisposeAsync(); }
-            finally { if (workspace is not null) await workspace.DisposeAsync(); }
+            row.State = null;
+            row.StateError = true;
+            row.Local.Text = "Ошибка состояния: " + ex.Message;
         }
     }
 
-    private bool CanInstall => x64 && active is null && !destroyed;
-
-    private void UpdateControls()
+    private async Task RunAsync(string title, Func<CancellationToken, Func<UiNotification?>, Task<string>> action)
     {
-        refresh.IsEnabled = prerelease.IsEnabled = CanInstall;
-        catalog.Refresh();
-    }
-
-    private void ReadState(AppEntry entry)
-    {
-        try
-        {
-            entry.Installed = installer.ReadInstallation(entry.Spec);
-            entry.LocalStatus = entry.Installed is { } state ? $"Установлено: {state.Tag}" : "Не установлено через LavHub";
-        }
-        catch (Exception failure)
-        {
-            entry.Installed = null;
-            entry.LocalStatus = "Ошибка локального состояния: " + failure.Message;
-        }
-    }
-
-    private Task RunAsync(string title, string message, Func<UiNotification?, CancellationToken, Task<string>> action)
-    {
-        if (!CanInstall) return Task.CompletedTask;
-        return activeWork = ExecuteAsync(title, message, action);
-    }
-
-    private async Task ExecuteAsync(string title, string message, Func<UiNotification?, CancellationToken, Task<string>> action)
-    {
+        if (destroyed || active is not null || !x64) return;
         using var cts = new CancellationTokenSource();
         active = cts;
+        UpdateButtons();
         UiNotification? card = null;
-        try
+        var outcome = UiNotificationOutcome.Succeeded;
+        string message = "Выполнено.";
+        UiNotification? StartOperation()
         {
-            UpdateControls();
-            notifications?.TryShowNotification(title, message, out card, running: true);
-            card?.Update(message, actions: [new("Отменить", () => { if (ReferenceEquals(active, cts)) cts.Cancel(); })]);
-            string completed = await action(card, cts.Token);
-            Finish(UiNotificationOutcome.Succeeded, completed);
+            if (card is not null || destroyed) return card;
+            try
+            {
+                if (notifications?.TryShowNotification(title, "Подготовка…", out card, running: true) == true)
+                    card?.Update("Подготовка…", actions: [new("Отменить", () => { if (ReferenceEquals(active, cts)) cts.Cancel(); })]);
+            }
+            catch (Exception ex) { Debug.WriteLine(ex); }
+            return card;
         }
-        catch (OperationCanceledException) when (cts.IsCancellationRequested)
+        try { message = await action(cts.Token, StartOperation); }
+        catch (OperationCanceledException)
         {
-            Finish(UiNotificationOutcome.Cancelled, "Операция отменена.");
+            outcome = cts.IsCancellationRequested ? UiNotificationOutcome.Cancelled : UiNotificationOutcome.Failed;
+            message = cts.IsCancellationRequested ? "Операция отменена." : "Превышено время ожидания сети.";
         }
-        catch (Exception failure)
-        {
-            Finish(UiNotificationOutcome.Failed, failure.Message);
-        }
+        catch (Exception ex) { outcome = UiNotificationOutcome.Failed; message = "Ошибка: " + ex.Message; }
         finally
         {
             active = null;
-            if (!destroyed)
+            if (destroyed)
             {
-                UpdateControls();
+                var release = ReleaseAfterWork;
+                ReleaseAfterWork = null;
+                release?.Invoke();
+            }
+            else
+            {
+                if (card is not null)
+                {
+                    status.Text = message;
+                    try { card.Complete(title, message, null, retain: true, outcome: outcome); }
+                    catch (Exception ex) { Debug.WriteLine(ex); }
+                }
+                else Notify(title, message);
+                UpdateButtons();
                 if (closeRequested) CloseReady?.Invoke();
             }
         }
-
-        void Finish(UiNotificationOutcome outcome, string details)
-        {
-            if (destroyed) return;
-            if (card is null) Notify(title, details);
-            else card.Complete(title, details, null, retain: false, outcome);
-        }
     }
 
-    private async Task<T> RunJobAsync<T>(UiJobOptions options, Func<UiJobContext, ValueTask<T>> action, CancellationToken token)
+    private async Task<Package?> CheckReleaseAsync(AppRow row, CancellationToken token)
     {
-        token.ThrowIfCancellationRequested();
-        var job = jobs!.Submit(options, action);
-        using var cancel = token.Register(job.RequestCancellation);
-        var result = await job.WaitAsync();
-        return result.Status switch
-        {
-            UiResultStatus.Succeeded => result.Value,
-            UiResultStatus.Cancelled => throw new OperationCanceledException(token),
-            _ => throw new InvalidOperationException(result.Error?.Message ?? "Фоновая операция не выполнена.")
-        };
-    }
-
-    private Task RefreshAsync() => RunAsync("Релизы приложений", "Проверка GitHub…", async (_, token) =>
-    {
-        bool includePreview = prerelease.IsToggled;
-        int errors = 0;
-        foreach (var entry in entries)
-        {
-            ReadState(entry);
-            entry.RemoteStatus = "Проверка…";
-        }
-        catalog.Refresh();
+        row.Remote.Text = "Проверка релиза…";
         try
         {
-            foreach (var entry in entries)
-            {
-                try { await RefreshReleaseAsync(entry, includePreview, token); }
-                catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
-                catch (Exception failure)
-                {
-                    errors++;
-                    entry.RemoteStatus = "Ошибка проверки: " + failure.Message;
-                }
-                if (!destroyed) catalog.Refresh();
-            }
+            var package = await installer.GetPackageAsync(row.Spec, prerelease.IsToggled, token);
+            token.ThrowIfCancellationRequested();
+            row.Remote.Text = package is { } p
+                ? $"Доступно: {p.Release.Tag}{(p.Release.Prerelease ? " (предварительная)" : "")} · {p.Asset.Size / 1048576.0:F1} МиБ"
+                : "Подходящего релиза нет";
+            return package;
         }
-        finally
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { row.Remote.Text = "Проверка отменена"; throw; }
+        catch (Exception ex) { row.Remote.Text = "Ошибка проверки: " + ex.Message; throw; }
+    }
+
+    private Task RefreshAsync() => RunAsync("Каталог", async (token, _) =>
+    {
+        status.Text = "Проверяем GitHub Releases…";
+        int errors = 0;
+        foreach (var row in rows)
         {
-            foreach (var entry in entries.Where(static entry => entry.RemoteStatus == "Проверка…"))
-                entry.RemoteStatus = "Проверка не завершена";
+            token.ThrowIfCancellationRequested();
+            ReadState(row);
+            try { await CheckReleaseAsync(row, token); }
+            catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+            catch { errors++; }
         }
+        await Task.WhenAll(rows.Select(async row =>
+        {
+            if (row.Icon.Source is not null) return;
+            try
+            {
+                var image = await icons.GetAsync(row.Spec, token);
+                if (image is not null && !destroyed && !token.IsCancellationRequested)
+                {
+                    row.Icon.Source = ImageSource.FromStream(() => new MemoryStream(image, writable: false));
+                    row.Placeholder.IsVisible = false;
+                }
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+            catch (Exception ex) { Debug.WriteLine(ex); }
+        }));
         return errors == 0 ? "Проверка завершена." : $"Проверка завершена с ошибками: {errors}.";
     });
 
-    private async Task<Package?> RefreshReleaseAsync(AppEntry entry, bool includePreview, CancellationToken token)
+    private Task InstallAsync(AppRow row) => RunAsync(row.Spec.Name, async (token, startOperation) =>
     {
-        var package = await RunJobAsync<Package?>(ReadWork,
-            context => new(installer.GetPackageAsync(entry.Spec, includePreview, context.Stopping)), token);
-        entry.RemoteStatus = package is { } release
-            ? $"Доступно: {release.Release.Tag}{(release.Release.Prerelease ? " (предварительная)" : "")}"
-            : "Подходящего релиза нет";
-        return package;
-    }
-
-    private Task InstallAsync(AppEntry entry) => RunAsync(entry.Spec.Name, "Проверка доступной версии…", async (card, token) =>
-    {
-        entry.RemoteStatus = "Проверка…";
-        if (!destroyed) catalog.Refresh();
-        Package? package;
-        try { package = await RefreshReleaseAsync(entry, prerelease.IsToggled, token); }
-        catch
+        ReadState(row);
+        if (row.StateError) throw new InvalidDataException("Сначала необходимо восстановить локальное состояние установки.");
+        var package = await CheckReleaseAsync(row, token);
+        if (package is null)
+            return prerelease.IsToggled ? "Подходящего релиза нет." : "Стабильного релиза нет. Можно проверить предварительные версии.";
+        string? confirmedInstalledTag = null;
+        switch (ReleaseDecision.Get(row.State?.Tag, package.Release.Tag))
         {
-            entry.RemoteStatus = "Проверка не завершена";
-            throw;
+            case ReleaseAction.Current: return $"Установлена последняя версия: {row.State!.Tag}.";
+            case ReleaseAction.NewerInstalled: return $"Установлена более новая версия: {row.State!.Tag}. Понижение не выполняется.";
+            case ReleaseAction.Unknown:
+                var previousTag = row.State!.Tag;
+                if (!await ConfirmAsync("Порядок версий неизвестен",
+                        $"Заменить {previousTag} на {package.Release.Tag}? Предыдущие файлы сохранятся.", token))
+                    return "Установка отменена.";
+                confirmedInstalledTag = previousTag;
+                break;
         }
-        if (package is null) return "Подходящего релиза в выбранном канале нет.";
-        var installed = installer.ReadInstallation(entry.Spec);
-        var decision = Installer.CompareVersions(installed?.Tag, package.Release.Tag);
-        if (decision == InstallDecision.Current) return "Установлена последняя доступная версия.";
-        if (decision == InstallDecision.NewerInstalled) return "Установленная версия новее доступной в выбранном канале.";
-
-        string? confirmedTag = null;
-        if (decision == InstallDecision.NeedsConfirmation)
+        var processes = Process.GetProcessesByName(Path.GetFileNameWithoutExtension(row.Spec.Executable));
+        try { if (processes.Length != 0) throw new InvalidOperationException($"Закройте {row.Spec.Name} перед установкой."); }
+        finally { foreach (var process in processes) process.Dispose(); }
+        token.ThrowIfCancellationRequested();
+        var card = startOperation();
+        UpdateCard(card, "Получение контрольной суммы…");
+        status.Text = $"{row.Spec.Name}: получение контрольной суммы…";
+        var digest = await installer.GetExpectedDigestAsync(row.Spec, package, token);
+        if (digest is null)
         {
-            if (!await ConfirmAsync("Порядок версий неизвестен",
-                    $"Заменить {installed!.Tag} на {package.Release.Tag}? Предыдущие файлы сохранятся.", token))
-                return "Установка отменена.";
-            confirmedTag = installed.Tag;
+            UpdateCard(card, "Ожидание подтверждения", waiting: true);
+            if (!await ConfirmAsync("Нет контрольной суммы", "Релиз не содержит SHA-256. Продолжить загрузку из официального репозитория?", token))
+                { active?.Cancel(); token.ThrowIfCancellationRequested(); }
         }
-
-        card?.Update("Получение контрольной суммы…");
-        var digest = await RunJobAsync<string?>(ReadWork,
-            context => new(installer.GetExpectedDigestAsync(entry.Spec, package, context.Stopping)), token);
-        if (digest is null && !await ConfirmAsync("Нет контрольной суммы",
-                "Релиз не содержит SHA-256. Продолжить загрузку из официального репозитория?", token))
-            return "Установка отменена.";
-
-        var progress = new Progress<ProgressInfo>(value =>
+        token.ThrowIfCancellationRequested();
+        var progress = new Progress<ProgressInfo>(p =>
         {
-            if (destroyed || active?.Token != token || card is not { IsRunning: true, IsDismissed: false }) return;
-            card.Update(value.Message, value.Percent is double percent ? Math.Clamp(percent / 100, 0, 1) * .95 : .95);
+            if (destroyed || active is null || active.Token != token) return;
+            status.Text = $"{row.Spec.Name}: {p.Message}";
+            UpdateCard(card, p.Message, p.Percent / 100);
         });
-
-        var state = await RunJobAsync<Installation>(InstallWork, context =>
+        await installer.InstallAsync(row.Spec, package, digest, progress, token, confirmedInstalledTag);
+        if (!destroyed)
         {
-            EnsureApplicationStopped(entry.Spec);
-            return new(installer.InstallAsync(entry.Spec, package, digest, progress, context.Stopping, confirmedTag));
-        }, token);
-        if (!destroyed) ReadState(entry);
-        return $"{entry.Spec.Name} {state.Tag} установлен. Можно запускать.";
+            ReadState(row);
+            if (row.StateError) return "Установка завершена, но не удалось прочитать локальное состояние.";
+        }
+        return $"{row.Spec.Name} {package.Release.Tag} установлен. Можно запускать.";
     });
+
+    private static void UpdateCard(UiNotification? card, string message, double? progress = null, bool waiting = false)
+    {
+        try { card?.Update(message, progress, null, waiting); }
+        catch (Exception ex) { Debug.WriteLine(ex); }
+    }
 
     private async Task<bool> ConfirmAsync(string title, string message, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        var cancel = Ui.Button("Отмена");
-        var accept = Ui.Button("Продолжить", primary: true);
-        var actions = new HorizontalStackLayout { Spacing = 8, Children = { cancel, accept } };
-        var session = overlays!.Show(Ui.Card(Ui.Stack(8, Ui.Text(title, UiTextRole.SectionTitle), Ui.Text(message), actions)),
-            new() { IsModal = true, InitialFocus = cancel });
+        if (overlays is null) return await DisplayAlertAsync(title, message, "Продолжить", "Отмена");
         bool accepted = false;
-        cancel.Clicked += (_, _) => session.Close();
-        accept.Clicked += (_, _) => { accepted = true; session.Close(); };
+        var yes = Ui.Button("Продолжить", primary: true);
+        var no = Ui.Button("Отмена");
+        var content = Ui.Card(Ui.Stack(12, Ui.Text(title, UiTextRole.SectionTitle), Ui.Text(message),
+            new HorizontalStackLayout { Spacing = 8, Children = { yes, no } }));
+        content.MaximumWidthRequest = 400;
+        var session = overlays.Show(content, new UiOverlayOptions { IsModal = true, DismissOnBack = true, DismissOnOutsideTap = false });
+        yes.Clicked += (_, _) => { accepted = true; session.Close(); };
+        no.Clicked += (_, _) => session.Close();
         try
         {
             await session.Completion.WaitAsync(token);
@@ -325,170 +393,83 @@ internal sealed class HubPage : ContentPage
         finally { session.Close(); }
     }
 
-    private static void EnsureApplicationStopped(AppSpec spec)
-    {
-        var processes = Process.GetProcessesByName(Path.GetFileNameWithoutExtension(spec.Executable));
-        try { if (processes.Length != 0) throw new InvalidOperationException($"Закройте {spec.Name} перед установкой."); }
-        finally { foreach (var process in processes) process.Dispose(); }
-    }
-
-    private void Launch(AppEntry entry)
-    {
-        if (!CanInstall) return;
-        try
-        {
-            var state = installer.ReadInstallation(entry.Spec) ?? throw new InvalidOperationException("Приложение не установлено.");
-            var exe = installer.ResolveExecutable(entry.Spec, state);
-            using var process = Process.Start(new ProcessStartInfo(exe) { WorkingDirectory = Path.GetDirectoryName(exe)!, UseShellExecute = true });
-            Notify(entry.Spec.Name, "Команда запуска отправлена.");
-        }
-        catch (Exception failure) { Notify(entry.Spec.Name, failure.Message); }
-        finally { ReadState(entry); catalog.Refresh(); }
-    }
-
-    private void ToggleFavorite(AppEntry entry)
+    private void OpenInstalledFolder(AppRow row)
     {
         try
         {
-            bool favorite = !entry.IsFavorite;
-            Preferences.Default.Set(entry.PreferenceKey, favorite);
-            entry.IsFavorite = favorite;
-            SortCatalog();
+            ReadState(row);
+            if (row.State is null) throw new InvalidOperationException("Приложение не установлено.");
+            OpenUrl(Path.GetDirectoryName(installer.ResolveExecutable(row.Spec, row.State))!);
         }
-        catch (Exception failure) { Notify(entry.Spec.Name, failure.Message); }
+        catch (Exception ex) { Notify("Ошибка", ex.Message); }
     }
 
-    private void SortCatalog() => catalog.SetItems(entries.OrderByDescending(static entry => entry.IsFavorite).ToArray());
-
-    private void OpenFolder()
+    private void Launch(AppRow row)
     {
-        try { Directory.CreateDirectory(installer.Root); Open(installer.Root); }
-        catch (Exception failure) { Notify("Папка приложений", failure.Message); }
+        if (destroyed || active is not null) return;
+        try
+        {
+            ReadState(row);
+            UpdateButtons();
+            if (row.State is null) throw new InvalidOperationException("Приложение не установлено.");
+            var exe = installer.ResolveExecutable(row.Spec, row.State);
+            Process.Start(new ProcessStartInfo(exe) { WorkingDirectory = Path.GetDirectoryName(exe)!, UseShellExecute = true })?.Dispose();
+            Notify(row.Spec.Name, "Команда запуска отправлена.");
+        }
+        catch (Exception ex) { Notify("Ошибка запуска", ex.Message); }
     }
 
-    private void Open(string target)
+    private sealed class AppRow
     {
-        try { using var process = Process.Start(new ProcessStartInfo(target) { UseShellExecute = true }); }
-        catch (Exception failure) { Notify("Открытие", failure.Message); }
-    }
+        public AppSpec Spec { get; }
+        public Installation? State { get; set; }
+        public bool StateError { get; set; }
+        public bool Favorite { get; set; }
+        public Label Title { get; } = Ui.Text("", UiTextRole.ItemTitle);
+        public Label Local { get; } = Ui.Text("", UiTextRole.Caption);
+        public Label Remote { get; } = Ui.Text("Не проверено", UiTextRole.Caption, UiColorRole.Muted);
+        public Image Icon { get; } = new() { Aspect = Aspect.AspectFit, WidthRequest = 48, HeightRequest = 48 };
+        public Label Placeholder { get; }
+        public Button Launch { get; } = Ui.Button("▶");
+        public Button Menu { get; } = Ui.Button("⋯");
+        public Border View { get; }
 
-    internal void Notify(string title, string text)
-    {
-        if (!destroyed) notifications?.TryShowNotification(title, text, out _);
-    }
-
-    private sealed class AppEntry
-    {
-        internal AppEntry(HubPage owner, AppSpec spec)
+        public AppRow(AppSpec spec)
         {
             Spec = spec;
-            PreferenceKey = "Catalog.Favorite." + spec.Repository;
-            IsFavorite = Preferences.Default.Get(PreferenceKey, false);
-            Action install = () => _ = owner.InstallAsync(this);
-            Install = new("Установить", install);
-            Update = new("Проверить и обновить", install);
-            Action favorite = () => owner.ToggleFavorite(this);
-            AddFavorite = new("В избранное", favorite);
-            RemoveFavorite = new("Убрать из избранного", favorite);
-            Launch = new("Запустить", () => owner.Launch(this));
-            OpenReleases = new("Релизы на GitHub", () => owner.Open($"https://github.com/{spec.Repository}/releases"));
-        }
-
-        internal AppSpec Spec { get; }
-        internal string PreferenceKey { get; }
-        internal Installation? Installed { get; set; }
-        internal bool IsFavorite { get; set; }
-        internal string LocalStatus { get; set; } = "";
-        internal string RemoteStatus { get; set; } = "Релиз не проверен";
-        private UiOverlayAction Install { get; }
-        private UiOverlayAction Update { get; }
-        private UiOverlayAction AddFavorite { get; }
-        private UiOverlayAction RemoveFavorite { get; }
-        internal UiOverlayAction Launch { get; }
-        internal UiOverlayAction OpenReleases { get; }
-        internal UiOverlayAction UpdateAction => Installed is null ? Install : Update;
-        internal UiOverlayAction FavoriteAction => IsFavorite ? RemoveFavorite : AddFavorite;
-    }
-
-    private sealed class CatalogRow : ContentView
-    {
-        private readonly HubPage owner;
-        private readonly UiSwipeRow swipe = UiWindowsSwipe.CreateRow();
-        private readonly Label title = Ui.Text("", UiTextRole.SectionTitle);
-        private readonly Label description = Ui.Text("", UiTextRole.Secondary, UiColorRole.Muted);
-        private readonly Label installed = Ui.Text("", UiTextRole.Secondary);
-        private readonly Label available = Ui.Text("", UiTextRole.Secondary, UiColorRole.Muted);
-        private readonly Label icon = Ui.Text("", UiTextRole.SectionTitle, UiColorRole.Accent);
-        private readonly Button more = Ui.Button("⋯");
-        private readonly View card;
-        private AppEntry? entry;
-        private UiOverlaySession? menu;
-
-        internal CatalogRow(HubPage owner)
-        {
-            this.owner = owner;
-            Content = swipe;
-            more.VerticalOptions = LayoutOptions.Center;
-            icon.HorizontalTextAlignment = TextAlignment.Center;
-            icon.VerticalTextAlignment = TextAlignment.Center;
-            var summary = Ui.Stack(2, title, description, installed, available);
-            foreach (var label in new[] { title, description, installed, available })
+            Placeholder = Ui.Text(spec.Name == "LavPulse" ? "LP" : "LO", UiTextRole.SectionTitle);
+            Placeholder.HorizontalTextAlignment = TextAlignment.Center;
+            Placeholder.VerticalTextAlignment = TextAlignment.Center;
+            var icon = new Grid { WidthRequest = 56, HeightRequest = 56, VerticalOptions = LayoutOptions.Center };
+            icon.Add(Placeholder);
+            icon.Add(Icon);
+            var description = Ui.Text(spec.Description, UiTextRole.Caption, UiColorRole.Muted);
+            foreach (var label in new[] { description, Local, Remote })
+            {
+                label.MaxLines = 1;
                 label.LineBreakMode = LineBreakMode.TailTruncation;
-            var grid = new Grid
+            }
+            var detail = Ui.Stack(2, Title, description, Local, Remote);
+            detail.VerticalOptions = LayoutOptions.Center;
+            Launch.VerticalOptions = Menu.VerticalOptions = LayoutOptions.Center;
+            Launch.WidthRequest = Menu.WidthRequest = 44;
+            ToolTipProperties.SetText(Launch, "Запустить " + spec.Name);
+            ToolTipProperties.SetText(Menu, "Действия " + spec.Name);
+            SemanticProperties.SetDescription(Launch, "Запустить " + spec.Name);
+            SemanticProperties.SetDescription(Menu, "Действия " + spec.Name);
+            var line = new Grid
             {
                 ColumnSpacing = 10,
-                ColumnDefinitions = [new(new GridLength(46)), new(GridLength.Star), new(GridLength.Auto)],
+                ColumnDefinitions = { new ColumnDefinition(GridLength.Auto), new ColumnDefinition(GridLength.Star),
+                    new ColumnDefinition(GridLength.Auto), new ColumnDefinition(GridLength.Auto) }
             };
-            grid.Add(icon);
-            grid.Add(summary, 1);
-            grid.Add(more, 2);
-            card = Ui.Card(grid, padding: 8);
-            more.Clicked += (_, _) => ShowMenu();
-            var secondary = new TapGestureRecognizer { Buttons = ButtonsMask.Secondary };
-            secondary.Tapped += (_, _) => ShowMenu();
-            grid.GestureRecognizers.Add(secondary);
+            line.Add(icon);
+            line.Add(detail, 1);
+            line.Add(Launch, 2);
+            line.Add(Menu, 3);
+            View = Ui.Card(line, padding: 8);
         }
 
-        internal void Bind(AppEntry value)
-        {
-            if (!ReferenceEquals(entry, value))
-            {
-                Release();
-                entry = value;
-                swipe.Bind(card, GetUpdate, GetFavorite);
-            }
-            title.Text = value.Spec.Name + (value.IsFavorite ? " ★" : "");
-            description.Text = value.Spec.Description;
-            installed.Text = value.LocalStatus;
-            available.Text = value.RemoteStatus;
-            icon.Text = value.Spec.Name == "LavOSC" ? "OSC" : "LP";
-            SemanticProperties.SetDescription(more, $"Действия для {value.Spec.Name}");
-        }
-
-        internal void Release()
-        {
-            menu?.Close();
-            menu = null;
-            entry = null;
-            swipe.Unbind();
-        }
-
-        private UiOverlayAction? GetUpdate() => owner.CanInstall ? entry?.UpdateAction : null;
-        private UiOverlayAction? GetFavorite() => entry?.FavoriteAction;
-
-        private void ShowMenu()
-        {
-            if (entry is not { } value || owner.overlays is not { } host) return;
-            menu?.Close();
-            var actions = new List<UiOverlayAction>();
-            if (owner.CanInstall)
-            {
-                if (value.Installed is not null) actions.Add(value.Launch);
-                actions.Add(value.UpdateAction);
-            }
-            actions.Add(value.FavoriteAction);
-            actions.Add(value.OpenReleases);
-            menu = host.ShowMenu(more, actions);
-        }
+        public void UpdateTitle() => Title.Text = Favorite ? "★ " + Spec.Name : Spec.Name;
     }
 }

@@ -13,26 +13,25 @@ static byte[] Zip(params (string Name, string Data)[] entries)
         foreach (var entry in entries) { using var writer = new StreamWriter(zip.CreateEntry(entry.Name).Open()); writer.Write(entry.Data); }
     return memory.ToArray();
 }
+Check(ReleaseDecision.Get(null, "v1.26.12.10") == ReleaseAction.Install, "new application installs");
+Check(ReleaseDecision.Get("v1.26.12.09", "v1.26.12.10") == ReleaseAction.Update, "numeric version upgrade");
+Check(ReleaseDecision.Get("1.26.12.010", "v1.26.12.10") == ReleaseAction.Current, "equivalent numeric versions");
+Check(ReleaseDecision.Get("v1.26.12.10", "v1.26.12.9") == ReleaseAction.NewerInstalled, "no automatic downgrade");
+Check(ReleaseDecision.Get("custom", "v1.26.12.10") == ReleaseAction.Unknown, "unknown tag is not upgraded");
+Check(ReleaseDecision.Get("custom", "custom") == ReleaseAction.Current, "identical opaque tag is current");
 var app = Installer.Catalog[0];
 var now = DateTimeOffset.UtcNow;
 var payload = Zip(("nested/" + app.Executable, "test executable"), ("nested/data.dll", "test dll"));
 var asset = new Asset("LavPulse-win-x64.zip", payload.Length, "https://github.com/ivmu5/LavPulse/releases/download/v1/LavPulse-win-x64.zip", null);
-var stable = new Release("v1.0", false, false, now, [asset]);
-var preview = new Release("v2.0", false, true, now.AddMinutes(1), [asset]);
-var draft = new Release("v3.0", true, false, now.AddMinutes(2), [asset]);
+var stable = new Release("v1", false, false, now, [asset]);
+var preview = new Release("v2", false, true, now.AddMinutes(1), [asset]);
+var draft = new Release("v3", true, false, now.AddMinutes(2), [asset]);
 Check(Installer.SelectPackage([stable with { Assets = [asset with { Name = "LavPulse-v1.26.12.01-windows-x64.zip" }] }], false) is not null, "LavPulse published filename pattern");
 Check(Installer.SelectPackage([stable with { Assets = [asset with { Name = "LavOSC-win-x64.zip" }] }], false) is not null, "LavOSC published filename pattern");
-Check(Installer.SelectPackage([draft, preview, stable], false)?.Release.Tag == stable.Tag, "stable skips previews and drafts");
-Check(Installer.SelectPackage([draft, preview, stable], true)?.Release.Tag == preview.Tag, "preview is opt-in");
+Check(Installer.SelectPackage([draft, preview, stable], false)?.Release.Tag == "v1", "stable skips previews and drafts");
+Check(Installer.SelectPackage([draft, preview, stable], true)?.Release.Tag == "v2", "preview is opt-in");
 Check(Installer.SelectPackage([stable with { Assets = [asset with { Name = "LavPulse-android-arm64.apk" }] }], false) is null, "non-Windows asset skipped");
 await Reject(() => Task.FromResult(Installer.SelectPackage([stable with { Assets = [asset, asset with { Name = "LavPulse-windows-x64.zip" }] }], false)), "ambiguous archives rejected");
-Check(Installer.CompareVersions(null, "rolling") == InstallDecision.Install, "new installation does not replace existing data");
-Check(Installer.CompareVersions("v1.26.12.09", "1.26.12.10") == InstallDecision.Update, "monthly version compared numerically");
-Check(Installer.CompareVersions("v1.26.12.08", "1.26.12.8") == InstallDecision.Current, "equivalent numeric tags");
-Check(Installer.CompareVersions("2.0", "v2.0.0.0") == InstallDecision.Current, "omitted components are zero");
-Check(Installer.CompareVersions("1.26.12.10", "v1.26.12.09") == InstallDecision.NewerInstalled, "older package cannot downgrade");
-Check(Installer.CompareVersions("v2.0-preview", "v2.0") == InstallDecision.NeedsConfirmation, "unknown ordering needs confirmation");
-Check(Installer.CompareVersions("rolling", "rolling") == InstallDecision.Current, "identical custom tags");
 var root = Path.Combine(Path.GetTempPath(), "LavHub-checks-" + Guid.NewGuid().ToString("N"));
 try
 {
@@ -49,12 +48,26 @@ try
     Check(unchanged == state, "current release leaves the active installation intact");
     var updated = await installer.InstallAsync(app, new(preview, asset), digest, new Progress<ProgressInfo>(), default);
     Check(updated.Tag == preview.Tag && File.Exists(installer.ResolveExecutable(app, state)), "update preserves the previous files");
-    await RejectVersion(() => installer.InstallAsync(app, new(stable, asset), digest, new Progress<ProgressInfo>(), default, updated.Tag), "downgrade blocked even with confirmation");
+    await RejectVersion(() => installer.InstallAsync(app, new(stable, asset), digest, new Progress<ProgressInfo>(), default, updated.Tag), "service blocks older versions even with confirmation");
     var custom = new Package(preview with { Tag = "rolling" }, asset);
-    await RejectVersion(() => installer.InstallAsync(app, custom, digest, new Progress<ProgressInfo>(), default, state.Tag), "stale confirmation is rejected");
+    await RejectVersion(() => installer.InstallAsync(app, custom, digest, new Progress<ProgressInfo>(), default, state.Tag), "service rejects stale confirmation");
     Check(installer.ReadInstallation(app) == updated, "declined replacements preserve the active installation");
     var confirmed = await installer.InstallAsync(app, custom, digest, new Progress<ProgressInfo>(), default, updated.Tag);
     Check(confirmed.Tag == "rolling", "explicit confirmation allows an unordered replacement");
+    using var delayed = new DelayedHttp(payload);
+    using var delayedClient = new HttpClient(delayed);
+    var other = new Installer(delayedClient, Path.Combine(root, "parallel"));
+    var first = other.InstallAsync(app, new(stable, asset), digest, new Progress<ProgressInfo>(), default);
+    try
+    {
+        await delayed.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await RejectVersion(() => other.InstallAsync(app, new(stable, asset), digest, new Progress<ProgressInfo>(), default), "service rejects overlapping installations");
+    }
+    finally
+    {
+        delayed.Release.TrySetResult();
+        await first;
+    }
     foreach (var name in new[] { "../escape.txt", "C:/escape.txt", "nested/CON.txt", "nested/data.dll:stream", "nested/../escape.txt" })
     {
         var zip = Path.Combine(root, "malicious.zip"); File.WriteAllBytes(zip, Zip((name, "bad")));
@@ -71,4 +84,16 @@ Console.WriteLine("All checks passed.");
 sealed class FakeHttp(byte[] data) : HttpMessageHandler
 {
     protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(data) });
+}
+sealed class DelayedHttp(byte[] data) : HttpMessageHandler
+{
+    internal TaskCompletionSource Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    internal TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
+    {
+        Started.TrySetResult();
+        await Release.Task.WaitAsync(token);
+        return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(data) };
+    }
 }

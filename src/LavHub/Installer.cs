@@ -17,15 +17,6 @@ public sealed record Package(Release Release, Asset Asset);
 public sealed record Installation(string Tag, string Directory, string Executable, string Sha256);
 public sealed record ProgressInfo(string Message, double? Percent = null);
 
-public enum InstallDecision
-{
-    Install,
-    Update,
-    Current,
-    NewerInstalled,
-    NeedsConfirmation
-}
-
 public sealed class Installer
 {
     public static readonly AppSpec[] Catalog = [
@@ -74,31 +65,6 @@ public sealed class Installer
         }
         return null;
     }
-
-    public static InstallDecision CompareVersions(string? installedTag, string availableTag)
-    {
-        if (installedTag is null) return InstallDecision.Install;
-        if (string.Equals(installedTag, availableTag, StringComparison.Ordinal)) return InstallDecision.Current;
-        var installed = ParseNumericTag(installedTag);
-        var available = ParseNumericTag(availableTag);
-        if (installed is null || available is null) return InstallDecision.NeedsConfirmation;
-        int comparison = installed.CompareTo(available);
-        return comparison switch
-        {
-            > 0 => InstallDecision.NewerInstalled,
-            < 0 => InstallDecision.Update,
-            _ => InstallDecision.Current
-        };
-    }
-
-    private static Version? ParseNumericTag(string tag)
-    {
-        var version = tag.AsSpan();
-        if (version.Length > 0 && version[0] is 'v' or 'V') version = version[1..];
-        if (version.IndexOfAnyExcept("0123456789.") >= 0 || !Version.TryParse(version, out var parsed)) return null;
-        return new Version(parsed.Major, parsed.Minor, Math.Max(parsed.Build, 0), Math.Max(parsed.Revision, 0));
-    }
-
     public async Task<Package?> GetPackageAsync(AppSpec app, bool prerelease, CancellationToken token)
     {
         using var request = new HttpRequestMessage(HttpMethod.Get, $"https://api.github.com/repos/{app.Repository}/releases?per_page=100");
@@ -148,20 +114,18 @@ public sealed class Installer
         try
         {
             var current = ReadInstallation(app);
-            var decision = CompareVersions(current?.Tag, package.Release.Tag);
-            if (decision == InstallDecision.Current) return current!;
-            if (decision == InstallDecision.NewerInstalled)
-                throw new InvalidOperationException("Установленная версия новее доступной.");
-            if (decision == InstallDecision.NeedsConfirmation &&
-                !string.Equals(current?.Tag, confirmedInstalledTag, StringComparison.Ordinal))
-                throw new InvalidOperationException("Смену версии нужно подтвердить для текущей установки.");
-
+            switch (ReleaseDecision.Get(current?.Tag, package.Release.Tag))
+            {
+                case ReleaseAction.Current:
+                    return current!;
+                case ReleaseAction.NewerInstalled:
+                    throw new InvalidOperationException("Установленная версия новее доступной.");
+                case ReleaseAction.Unknown when !string.Equals(current?.Tag, confirmedInstalledTag, StringComparison.Ordinal):
+                    throw new InvalidOperationException("Смену версии нужно подтвердить для текущей установки.");
+            }
             return await InstallCoreAsync(app, package, expectedDigest, progress, token).ConfigureAwait(false);
         }
-        finally
-        {
-            installing.TryRemove(app.Name, out _);
-        }
+        finally { installing.TryRemove(app.Name, out _); }
     }
 
     private async Task<Installation> InstallCoreAsync(AppSpec app, Package package, string? expectedDigest,
