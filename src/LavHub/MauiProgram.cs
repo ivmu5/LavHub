@@ -1,4 +1,5 @@
 using Laveyana.Maui.UI;
+using Laveyana.Maui.UI.Core;
 using Laveyana.Maui.UI.Themes;
 using Microsoft.Maui.Hosting;
 
@@ -15,6 +16,7 @@ public static class MauiProgram
                 Mode = UiThemeMode.System,
                 Preset = UiPalettePreset.Laveyana
             });
+        builder.Services.AddLaveyanaUiCore();
         return builder.Build();
     }
 }

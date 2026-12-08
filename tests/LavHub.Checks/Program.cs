@@ -12,6 +12,12 @@ static byte[] Zip(params (string Name, string Data)[] entries)
         foreach (var entry in entries) { using var writer = new StreamWriter(zip.CreateEntry(entry.Name).Open()); writer.Write(entry.Data); }
     return memory.ToArray();
 }
+Check(ReleaseDecision.Get(null, "v1.26.12.10") == ReleaseAction.Install, "new application installs");
+Check(ReleaseDecision.Get("v1.26.12.09", "v1.26.12.10") == ReleaseAction.Update, "numeric version upgrade");
+Check(ReleaseDecision.Get("1.26.12.010", "v1.26.12.10") == ReleaseAction.Current, "equivalent numeric versions");
+Check(ReleaseDecision.Get("v1.26.12.10", "v1.26.12.9") == ReleaseAction.NewerInstalled, "no automatic downgrade");
+Check(ReleaseDecision.Get("custom", "v1.26.12.10") == ReleaseAction.Unknown, "unknown tag is not upgraded");
+Check(ReleaseDecision.Get("custom", "custom") == ReleaseAction.Current, "identical opaque tag is current");
 var app = Installer.Catalog[0];
 var now = DateTimeOffset.UtcNow;
 var payload = Zip(("nested/" + app.Executable, "test executable"), ("nested/data.dll", "test dll"));
