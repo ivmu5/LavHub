@@ -28,6 +28,8 @@ No background service, dedicated backend, account or administrator privileges ar
 
 - Five-zone workspace with navigation on the left, application catalog in the center and selected application details on the right. Compact windows keep navigation above the catalog and open the application page directly. The application page loads the repository README (Russian preferred, English fallback) as native text with styled headings; unsupported Markdown remains literal.
 
+- Filter the catalog by category and toggle favorites independently. The Server tab is a placeholder for future optional server integration.
+
 ## Getting started
 
 ### Requirements
