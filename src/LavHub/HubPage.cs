@@ -105,25 +105,29 @@ internal sealed class HubPage : ContentPage
             onlyFavorites = e.Value;
             if (!showingServer) NavigateCatalog(category);
         };
-        var nav = new FlexLayout
+        // Auto-sized rows keep the navigation together, independently of
+        // the height of the workspace rail. A narrow rail has one column;
+        // the compact workspace above the catalog can use multiple columns.
+        var nav = new UiAdaptiveGrid(maximumColumns: 4, minimumColumnWidth: 140, spacing: 6)
         {
-            Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap,
-            Direction = Microsoft.Maui.Layouts.FlexDirection.Row,
-            AlignItems = Microsoft.Maui.Layouts.FlexAlignItems.Start
+            VerticalOptions = LayoutOptions.Start
         };
-        foreach (var button in new[] { all, music, control, server })
+        var navButtons = new[] { all, music, control, server };
+        foreach (var button in navButtons)
         {
-            button.Margin = new Thickness(0, 0, 4, 4);
-            nav.Children.Add(button);
+            button.HorizontalOptions = LayoutOptions.Fill;
+            button.VerticalOptions = LayoutOptions.Start;
+            button.LineBreakMode = LineBreakMode.WordWrap;
         }
-        var favoriteFilter = new HorizontalStackLayout
-        {
-            Spacing = 6, Children = { Ui.Text("Избранное"), favoritesOnly },
-            VerticalOptions = LayoutOptions.Center
-        };
+        nav.SetCards(navButtons);
         SemanticProperties.SetDescription(favoritesOnly, "Показывать только избранные приложения");
-        nav.Children.Add(favoriteFilter);
-        Navigation = Ui.Card(nav, padding: 8);
+        var favoriteFilter = Ui.SettingRow("Избранное", favoritesOnly);
+        favoriteFilter.VerticalOptions = LayoutOptions.Start;
+        var divider = new BoxView { HeightRequest = 1 };
+        divider.SetDynamicResource(BoxView.ColorProperty, UiThemeManager.ColorKey(UiColorRole.Border));
+        var navigation = Ui.Card(Ui.Stack(8, nav, divider, favoriteFilter), padding: 8);
+        navigation.VerticalOptions = LayoutOptions.Start;
+        Navigation = navigation;
         details.Content = Ui.Card(Ui.Stack(8, Ui.Text("Приложение", UiTextRole.SectionTitle),
             Ui.Text("Выберите приложение в списке.", UiTextRole.Caption, UiColorRole.Muted)));
         var tools = new FlexLayout { Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap, Direction = Microsoft.Maui.Layouts.FlexDirection.Row };
@@ -363,6 +367,7 @@ internal sealed class HubPage : ContentPage
         {
             button.SetDynamicResource(Button.BackgroundColorProperty, UiThemeManager.ColorKey(isSelected ? UiColorRole.Primary : UiColorRole.Button));
             button.SetDynamicResource(Button.TextColorProperty, UiThemeManager.ColorKey(isSelected ? UiColorRole.OnPrimary : UiColorRole.Text));
+            button.FontAttributes = isSelected ? FontAttributes.Bold : FontAttributes.None;
         }
     }
 
