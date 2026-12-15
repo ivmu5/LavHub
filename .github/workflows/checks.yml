@@ -1,5 +1,11 @@
 name: Windows checks
-on: [push, pull_request, workflow_dispatch]
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+  release:
+    types: [published]
 jobs:
   checks:
     runs-on: windows-latest
@@ -19,8 +25,9 @@ jobs:
         name: Select candidate SDK
         run: Copy-Item .ui-candidate/global.json global.json
       - run: dotnet run --project tests/LavHub.Checks -c Release
-      - run: dotnet workload install maui-windows
-      - if: github.head_ref == 'chore/laveyana-ui-candidate' || github.ref_name == 'chore/laveyana-ui-candidate'
+      - if: github.event_name == 'workflow_dispatch' || github.event_name == 'release'
+        run: dotnet workload install maui-windows
+      - if: (github.event_name == 'workflow_dispatch' || github.event_name == 'release') && (github.head_ref == 'chore/laveyana-ui-candidate' || github.ref_name == 'chore/laveyana-ui-candidate')
         name: Pack exact shared UI candidate
         working-directory: .ui-candidate
         shell: pwsh
@@ -28,11 +35,14 @@ jobs:
           dotnet pack src/Laveyana.Maui.UI -c Release -o ../artifacts/ui-candidate
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           dotnet pack src/Laveyana.Maui.UI.Windows -c Release -o ../artifacts/ui-candidate
-      - if: github.head_ref == 'chore/laveyana-ui-candidate' || github.ref_name == 'chore/laveyana-ui-candidate'
+      - if: (github.event_name == 'workflow_dispatch' || github.event_name == 'release') && (github.head_ref == 'chore/laveyana-ui-candidate' || github.ref_name == 'chore/laveyana-ui-candidate')
         run: dotnet nuget add source "${{ github.workspace }}/artifacts/ui-candidate" --name ui-candidate
-      - run: dotnet build LavHub.slnx -c Debug -p:Platform=x64
-      - run: dotnet publish src/LavHub -c Release -p:Platform=x64 -r win-x64 --self-contained true -p:WindowsAppSDKSelfContained=true -o artifacts/LavHub
-      - uses: actions/upload-artifact@v4
+      - if: github.event_name == 'workflow_dispatch' || github.event_name == 'release'
+        run: dotnet build LavHub.slnx -c Debug -p:Platform=x64
+      - if: github.event_name == 'workflow_dispatch' || github.event_name == 'release'
+        run: dotnet publish src/LavHub -c Release -p:Platform=x64 -r win-x64 --self-contained true -p:WindowsAppSDKSelfContained=true -o artifacts/LavHub
+      - if: github.event_name == 'workflow_dispatch' || github.event_name == 'release'
+        uses: actions/upload-artifact@v4
         with:
           name: LavHub-win-x64
           path: artifacts/LavHub
